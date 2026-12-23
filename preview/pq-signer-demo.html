@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handheld demo</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: #1c1c1e; color: #ddd; font-family: "Segoe UI", Arial, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+    min-height: 100vh; user-select: none;
+  }
+  .case {
+    position: relative; width: 900px; height: 400px; border-radius: 200px;
+    background: linear-gradient(180deg, #ffa23a 0%, #ff9416 45%, #f5850a 100%);
+    box-shadow:
+      inset 0 6px 0 rgba(255,255,255,.28),
+      inset 0 -10px 0 rgba(170,70,0,.35),
+      inset 0 0 0 10px rgba(255,170,70,.35),
+      inset 0 0 0 14px rgba(200,90,0,.18),
+      0 18px 0 #c9650a,
+      0 26px 30px rgba(0,0,0,.55);
+  }
+  .screen-well {
+    position: absolute; left: 50%; top: 50%; width: 262px; height: 262px;
+    transform: translate(-50%, -50%); border-radius: 16px;
+    background: #0b0b0b;
+    box-shadow: inset 0 4px 10px rgba(0,0,0,.9), 0 2px 0 rgba(255,200,140,.55), 0 0 0 3px #d9740c;
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas { width: 240px; height: 240px; border-radius: 6px; image-rendering: pixelated; background: #000; display: block; }
+  button.key {
+    position: absolute; width: 58px; height: 58px; border: 0; border-radius: 14px; padding: 0;
+    background: linear-gradient(180deg, #ffffff 0%, #f1f1f1 70%, #e2e2e2 100%);
+    box-shadow: 0 6px 0 #cfcfcf, 0 9px 10px rgba(120,50,0,.35), inset 0 1px 0 #fff;
+    cursor: pointer; outline: none; touch-action: manipulation;
+  }
+  button.key:active, button.key.down {
+    transform: translateY(4px);
+    box-shadow: 0 2px 0 #cfcfcf, 0 3px 4px rgba(120,50,0,.3), inset 0 1px 0 #fff;
+  }
+  button.key:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  .legend {
+    max-width: 900px; font-size: 14px; line-height: 1.6; color: #cfcfcf; text-align: center;
+  }
+  .legend b { color: #fff; }
+  .legend .sw { color: #FF9416; font-weight: 600; }
+  kbd { background: #333; border: 1px solid #555; border-bottom-width: 2px; border-radius: 4px; padding: 0 6px; color: #fff; font-family: inherit; }
+  @media (max-width: 940px) { .case { transform: scale(.8); margin: -40px 0; } }
+</style>
+</head>
+<body>
+<div class="case" id="case">
+  <div class="screen-well"><canvas id="lcd" width="240" height="240" aria-label="240 by 240 screen"></canvas></div>
+  <!-- left: 5-way joystick, plus layout -->
+  <button class="key" data-key="UP"    style="left:112px; top:101px" aria-label="Joystick up"></button>
+  <button class="key" data-key="LEFT"  style="left:44px;  top:171px" aria-label="Joystick left"></button>
+  <button class="key" data-key="PRESS" style="left:112px; top:171px" aria-label="Joystick press"></button>
+  <button class="key" data-key="RIGHT" style="left:180px; top:171px" aria-label="Joystick right"></button>
+  <button class="key" data-key="DOWN"  style="left:112px; top:241px" aria-label="Joystick down"></button>
+  <!-- right: KEY1 top, KEY2 middle, KEY3 bottom -->
+  <button class="key" data-key="KEY1" style="right:70px; top:66px"  aria-label="KEY1"></button>
+  <button class="key" data-key="KEY2" style="right:70px; top:171px" aria-label="KEY2"></button>
+  <button class="key" data-key="KEY3" style="right:70px; top:276px" aria-label="KEY3"></button>
+</div>
+<div class="legend">
+  <div><b>Left:</b> joystick &mdash; <kbd>&uarr;</kbd><kbd>&darr;</kbd><kbd>&larr;</kbd><kbd>&rarr;</kbd> or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to move, centre = Press (<kbd>Enter</kbd> / <kbd>Space</kbd>)</div>
+  <div><b>Right:</b> top = KEY1 (<kbd>1</kbd>), middle = KEY2 (<kbd>2</kbd>), bottom = KEY3 (<kbd>3</kbd>). In menus the side buttons select, and <kbd>Left arrow</kbd> goes back.</div>
+  <div>Offline demo. Click the buttons or use the keyboard.</div>
+</div>
+<script>
+"use strict";
+/* ------------------------------------------------------------------ *
+ * Standalone offline demo. Original code, no external resources.
+ * The demo unlock combo is deliberately short (1, 2, 3) so this file can
+ * be shared. It is NOT the combo used on the real device.
+ * ------------------------------------------------------------------ */
+const DEMO_UNLOCK = ["KEY1", "KEY2", "KEY3"];
+const QR = {"export": ["111111101000010100001011101111111", "100000101001101011110100001000001", "101110101100101011110100001011101", "101110101110101111100101001011101", "101110100110111100101001101011101", "100000101110001011110100001000001", "111111101010101010101010101111111", "000000000011001011110100000000000", "110011100010110010010010000101111", "110011010000010000011010111111101", "111110100110010100001011101111010", "110001010100101011110100010110001", "010101100001100001011110101100011", "111000011010111000111000111101100", "001011110011010100001011100101011", "100111000111001011110100011001011", "001011110110100001011110101001011", "010100001011010110000011010110000", "010100100111010110000011010011011", "011000011010111000111000101111011", "000110100110011010110000011110101", "100001001010011010110000001010100", "001100100111010110000011010111010", "000100011000111000111000101101001", "111110110000111000111000111110101", "000000001110010010010010100010111", "111111100011011110100001101011011", "100000101110100001011110100011011", "101110101100011010110000111110110", "101110100111110100001010011000111", "101110100011011110100000001101000", "100000101010100001011110110001001", "111111101100101001111100110101111"], "address": ["1111111000101010101111111", "1000001001010101001000001", "1011101010101010101011101", "1011101001010100001011101", "1011101000101010101011101", "1000001001010100001000001", "1111111010101010101111111", "0000000011010101000000000", "1110111110101010011000100", "0100010000010101011001001", "1010101001001010011111101", "1100110000010100010100000", "0111101000001010011001001", "0100100010010100111001001", "1010101111001010011100111", "0111010111110100010010010", "1001111111101010111110011", "0000000011110100100010001", "1111111011001011101010111", "1000001010110100100010001", "1011101011001010111110010", "1011101000110100000110010", "1011101010001011110111101", "1000001011110101110000010", "1111111010001011100100011"], "frames": [["111111100100010101100000101111111", "100000101101100010111101001000001", "101110100111011111001010001011101", "101110101101100100100100101011101", "101110100010110101100000101011101", "100000101010101010011111001000001", "111111101010101010101010101111111", "000000000000111101000010100000000", "111110111110100100100100110101010", "010100000101101000010110010111101", "000110110101000010111101110010110", "010110001110011111001010111010100", "100001111101000010111100000011101", "100100010010101100000110011101111", "111110101111001010011110101010100", "101010010100111101000011101101110", "000001100001000010111101001100000", "010000011110111101000010000010110", "111001100111000010111100000101101", "001110011000011111001011111110011", "101110100000000110101100011101111", "101000010010111101000011001010110", "100110100011001010011110101100100", "100101000010111101000011000110101", "101111100010010111101000111110010", "000000001110100100100101100010010", "111111101111000010111101101010111", "100000100010011111001011100010110", "101110101011100000110101111111000", "101110101000100100100101101110110", "101110101011001010011111110101000", "100000101000111101000010000111001", "111111101001100000110100111010100"], ["1111111000101111011001001111001111111", "1000001010100111100111110010101000001", "1011101000001101010000101111001011101", "1011101011101011001101001100101011101", "1011101001000001100000011001001011101", "1000001011011000001111010000101000001", "1111111010101010101010101010101111111", "0000000001110010110010100111100000000", "1111101111010000101001010001110101010", "1001100111101111000000001001000110011", "0000101101100111100111110010100111001", "1010000110101101010000101111001000001", "0000011001101011001001010001100001111", "1001010011000001110101101101011011000", "1001111111111000001111010000101010011", "1010100110010010110010100111110011101", "1010111010110000001111000000001110000", "1100100010101111010001101101000001010", "0111111000100111000111110010111111001", "0010100110001101010000101111011101011", "1101011010101011011111000000010101101", "1111000011000000001000101011010011111", "1010011011011000101111010000111111000", "0100110100010011110010100111100111010", "1111101100110000101011011001011110110", "1100110010001111001000101011010001011", "1011101111000110100111110010101110101", "1010110101101101010000101111010000100", "1010001111001010101010011001111111011", "0000000011100001011001001111100010111", "1111111010111000101111010000101011110", "1000001000110011110010100110100011011", "1011101011110001101101001000111111101", "1011101011001111011001001111011001111", "1011101010100110100111110011000111001", "1000001010101101010000101110000000100", "1111111010101011101101001100000011001"], ["1111111000101011011001001111001111111", "1000001010100010100111110010101000001", "1011101000001111010000101111001011101", "1011101011101001101101001100101011101", "1011101001000111000000011001001011101", "1000001011011000101111010000101000001", "1111111010101010101010101010101111111", "0000000001110111110010100111100000000", "1111101111010000001001010001110101010", "0110100100101111000000001001000110011", "1011101000100010100111110010100111001", "0001010111101111010000101111001000001", "1010011100001100001001010001100001111", "1110110010000001010101101101011011000", "1110111010011000101111010000101010011", "1011010011110001110010100111110011101", "1100111001110001001111000000001110000", "0101010111101101010001101101000001010", "1011101010100110100111110010111111001", "1010110101101101010000101111011101011", "0010001110001011011111000000010101101", "0110110011000000001000101011010011111", "1001011010011000101111010000111111000", "1101100010110011110010100111100111010", "1111011011110000101011011001011110110", "1100010100101111001000101011010001011", "1010001111100110100111110010101110101", "1000000010001101010000101111010000100", "1001111111101010101010011001111111011", "0000000010100001011001001111100010111", "1111111011111000101111010001101011110", "1000001001010011110010100111100011011", "1011101010010001101101001001111111101", "1011101011001111011001001110011001111", "1011101010000110100111110011010111001", "1000001010101101010000101110000000100", "1111111010101011101101001100000011001"], ["1111111000101011011001001111001111111", "1000001010100010100111110010101000001", "1011101000001111010000101111001011101", "1011101011101001101101001100101011101", "1011101001000111000000011001001011101", "1000001011011000101111010000101000001", "1111111010101010101010101010101111111", "0000000001110111110010100111100000000", "1111101111010000001001010001110101010", "1110100000101111000000001001000110011", "0010101001100010100111110010100111001", "0011000000001111010000101111001000001", "0111101000001100001001010001100001111", "1110000100000001010101101101011011000", "1001101010111000101111010000101010011", "0011010000110111110010100111110011101", "1100011010110001001111000000001110000", "1000000110101001010001101101000001010", "0110111101000010100111110010111111001", "0100010000001111010000101111011101011", "0001111110001001011111000000010101101", "1110000011000100001000101011010011111", "0001001011011000101111010000111111000", "0011000011010111110010100111100111010", "0000001111111000101011011001011110110", "1010010001001101001000101011010001011", "1001101001101010100111110010101110101", "1011000110101111010000101111010000100", "1001101100101000101010011001111111011", "0000000011111011011001001111100010111", "1111111010010000101111010000101011110", "1000001000100111110010100111100011011", "1011101010010001101101001001111111101", "1011101011001011011001001110000001111", "1011101011110010100111110011001111001", "1000001011101111010000101110000000100", "1111111010010001101101001100000011001"], ["1111111000101011011001001111001111111", "1000001011110010100111110010101000001", "1011101000101111010000101111001011101", "1011101010010001101101001100101011101", "1011101001001111000000011001001011101", "1000001011010000101111010000101000001", "1111111010101010101010101010101111111", "0000000001000111110010100111100000000", "1111101111000000001001010001110101010", "1001010010001111000000001001000110011", "1001101011010010100111110010100111001", "1000110100001111010000101111001000001", "1100001001000100001001010001100001111", "0110000100101001010101101101011011000", "1011001111110000101111010000101010011", "1100100101100111110010100111110011101", "0100111101011001001111000000001110000", "0010000011101001010001101101000001010", "0011101100010010100111110010111111001", "0110110111001111010000101111011101011", "1000011101011001011111000000010101101", "0010000101001100001000101011010011111", "0101111000010000101111010000111111000", "0010100111100111110010100111100111010", "1000011010001000101011011001011110110", "1000110100001101001000101011010001011", "1001001001010010100111110010101110101", "1011000110101111010000101111010000100", "1011111000001000101010011001111111011", "0000000010111011011001001111100010111", "1111111010110000101111010001101011110", "1000001000100111110010100110100011011", "1011101011110001101101001001111111101", "1011101010101011011001001110000001111", "1011101011010010100111110011011111001", "1000001010101111010000101110000000100", "1111111010010001101101001100000011001"], ["11111110111101100001101010100010001111111", "10000010111001111010000101111010001000001", "10111010110100111110000101111011001011101", "10111010100000011101011100000100101011101", "10111010011111001101000110000101101011101", "10000010110011010000101101011010001000001", "11111110101010101010101010101010101111111", "00000000000011100011100111110000100000000", "11001110010101110110000101100010100101111", "10111001011100110111101010000001100101110", "11110010010001100011110010100111011011010", "00110001010011010000100111110011001100001", "01001110111001011001100100101010101110000", "10011101000010100011110011100001110000110", "00110110011110010100011010000001100001010", "11110100010101111010000101111110010010100", "01110110101011101011000111100110000100111", "01100000110011100011111011000110101011010", "00100111010010000101111010000100101100010", "01011001110100111110000101111011101111001", "11011111010011110011100101101011101011011", "00101000011000001000110011100001110001010", "00100010111000101111110010100111110001011", "10111100011011100010100111110010111110110", "00111111111111111010010011110101011000110", "01101000010110000111110011011101100010100", "10001010101011100011110010110111110100010", "01111100110111010000100111111011101100001", "11011010001101001000000001100110101010101", "11010101001011100111101010100011110000010", "00101111001110010101111010000011110001000", "00000000000101111010000101111100011000101", "11111111110001101010100011111101111111000", "00000000100011000011100010001000100010100", "11111110001010000101111010011101101010010", "10000010111100111110000101101010100011001", "10111010110111100010000001110011111111010", "10111010011001001101101010100010011111110", "10111010000000101111110010100000011111011", "10000010100011100010100111110010100000110", "11111110100101111011100110100111010011100"]]};
+
+const ORANGE = "#FF9416", BG = "#000000", BTN = "#2C2C2C", WHITE = "#FCFCFC", GREY = "#9a9a9a";
+const cv = document.getElementById("lcd");
+const ctx = cv.getContext("2d");
+
+/* ---------------- unlock matcher (KMP fallback) ---------------- */
+class UnlockMatcher {
+  constructor(seq) {
+    this.seq = seq.slice();
+    this.progress = 0;
+    this.unlocked = false;
+    const f = new Array(seq.length).fill(0);
+    let k = 0;
+    for (let i = 1; i < seq.length; i++) {
+      while (k > 0 && seq[i] !== seq[k]) k = f[k - 1];
+      if (seq[i] === seq[k]) k++;
+      f[i] = k;
+    }
+    this.failure = f;
+  }
+  reset() { this.progress = 0; this.unlocked = false; }
+  press(key) {
+    if (this.unlocked) return true;
+    if (key !== "KEY1" && key !== "KEY2" && key !== "KEY3") return false; // joystick ignored
+    const s = this.seq;
+    let k = this.progress;
+    while (k > 0 && key !== s[k]) k = this.failure[k - 1];
+    if (key === s[k]) k++;
+    this.progress = k;
+    if (k === s.length) { this.unlocked = true; this.progress = 0; }
+    return this.unlocked;
+  }
+}
+
+/* ---------------- Snake (mirrors seedsigner/decoy/snake.py) ---------------- */
+const UP = "UP", DOWN = "DOWN", LEFT = "LEFT", RIGHT = "RIGHT", PRESS = "PRESS";
+const DIRS = [UP, DOWN, LEFT, RIGHT];
+const DELTA = { UP: [0, -1], DOWN: [0, 1], LEFT: [-1, 0], RIGHT: [1, 0] };
+const OPP = { UP: DOWN, DOWN: UP, LEFT: RIGHT, RIGHT: LEFT };
+const CELL = 10, TOP = 20, COLS = 24, ROWS = 22;
+
+class SnakeGame {
+  constructor() { this.high = 0; this.state = "title"; this.reset(); }
+  reset() {
+    const cx = 12, cy = 11;
+    this.snake = [];
+    for (let i = 0; i < 4; i++) this.snake.push([cx - i, cy]);
+    this.dir = RIGHT; this.pending = []; this.score = 0; this.placeFood();
+  }
+  placeFood() {
+    const free = [];
+    for (let x = 0; x < COLS; x++) for (let y = 0; y < ROWS; y++)
+      if (!this.snake.some(p => p[0] === x && p[1] === y)) free.push([x, y]);
+    this.food = free.length ? free[Math.floor(Math.random() * free.length)] : null;
+  }
+  get head() { return this.snake[0]; }
+  press(key) {
+    if (key === PRESS) { if (this.state !== "playing") { this.reset(); this.state = "playing"; } return; }
+    if (DIRS.includes(key) && this.state === "playing") this.turn(key);
+  }
+  turn(d) {
+    const last = this.pending.length ? this.pending[this.pending.length - 1] : this.dir;
+    if (d === last || d === OPP[last]) return;
+    if (this.pending.length < 2) this.pending.push(d);
+  }
+  die() { this.state = "game_over"; this.high = Math.max(this.high, this.score); }
+  step() {
+    if (this.state !== "playing") return;
+    if (this.pending.length) this.dir = this.pending.shift();
+    const [dx, dy] = DELTA[this.dir];
+    const nh = [this.head[0] + dx, this.head[1] + dy];
+    if (nh[0] < 0 || nh[0] >= COLS || nh[1] < 0 || nh[1] >= ROWS) return this.die();
+    const grows = this.food && nh[0] === this.food[0] && nh[1] === this.food[1];
+    const body = grows ? this.snake : this.snake.slice(0, -1);
+    if (body.some(p => p[0] === nh[0] && p[1] === nh[1])) return this.die();
+    this.snake.unshift(nh);
+    if (grows) {
+      this.score += 10; this.high = Math.max(this.high, this.score);
+      this.placeFood();
+      if (!this.food) return this.die();
+    } else this.snake.pop();
+  }
+}
+
+function drawSnake(g) {
+  ctx.fillStyle = "#050A06"; ctx.fillRect(0, 0, 240, 240);
+  ctx.fillStyle = "#0A140C"; ctx.fillRect(0, 0, 240, TOP);
+  ctx.fillStyle = "#081108";
+  for (let x = 0; x <= COLS; x++) ctx.fillRect(x * CELL, TOP, 1, 220);
+  for (let y = 0; y <= ROWS; y++) ctx.fillRect(0, TOP + y * CELL, 240, 1);
+  ctx.font = "bold 14px Consolas, 'Courier New', monospace";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#7CF29A"; ctx.textAlign = "left";
+  ctx.fillText("SCORE " + String(g.score).padStart(4, "0"), 6, TOP / 2 + 1);
+  ctx.textAlign = "right";
+  ctx.fillText("HI " + String(g.high).padStart(4, "0"), 234, TOP / 2 + 1);
+  if (g.food) { ctx.fillStyle = "#FFD60A"; ctx.fillRect(g.food[0] * CELL + 2, TOP + g.food[1] * CELL + 2, CELL - 4, CELL - 4); }
+  g.snake.forEach((p, i) => {
+    ctx.fillStyle = i === 0 ? "#7CF29A" : "#30D158";
+    ctx.fillRect(p[0] * CELL + 1, TOP + p[1] * CELL + 1, CELL - 2, CELL - 2);
+  });
+  if (g.state !== "playing") {
+    ctx.fillStyle = "#050A06"; ctx.fillRect(24, 128, 192, 62);
+    ctx.strokeStyle = "#30D158"; ctx.lineWidth = 2; ctx.strokeRect(25, 129, 190, 60);
+    ctx.textAlign = "center"; ctx.font = "bold 20px Consolas, 'Courier New', monospace";
+    if (g.state === "title") {
+      ctx.fillStyle = "#7CF29A"; ctx.fillText("PRESS TO PLAY", 120, 159);
+    } else {
+      ctx.fillStyle = "#7CF29A"; ctx.fillText("GAME OVER", 120, 148);
+      ctx.fillStyle = "#1F7A3A"; ctx.font = "bold 15px Consolas, 'Courier New', monospace";
+      ctx.fillText("PRESS TO RETRY", 120, 172);
+    }
+  }
+}
+
+/* ---------------- signer UI (demo) ---------------- */
+const SIGN_TYPES = [
+  { name: "Waystone SHRINCS", schemes: ["shrincs"] },
+  { name: "Waystone SHRINCS + P-521", schemes: ["p521", "shrincs"] },
+  { name: "Waystone SHRINCS + P-521 + secp256k1", schemes: ["secp", "p521", "shrincs"] },
+  { name: "Waystone P-521", schemes: ["p521"] },
+  { name: "Waystone P-521 + secp256k1", schemes: ["secp", "p521"] },
+  { name: "HashCover SHRINCS", schemes: ["shrincs"] },
+  { name: "HashCover SHRINCS + secp256k1", schemes: ["secp", "shrincs"] },
+  { name: "HashCover secp256k1", schemes: ["secp"] },
+  { name: "Hashstone SHRINCS (proposed 0xc2)", schemes: ["shrincs"] },
+  { name: "Hashstone SHRINCS + secp256k1 (proposed 0xc2)", schemes: ["secp", "shrincs"] },
+  { name: "Hashstone P-521 + secp256k1 (proposed 0xc2)", schemes: ["secp", "p521"] },
+];
+const DEMO_FP = "a1b2c3d4";
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function text(s, x, y, size, color, align, weight) {
+  ctx.font = (weight || "600") + " " + size + "px 'Segoe UI', Arial, sans-serif";
+  ctx.fillStyle = color; ctx.textAlign = align || "center"; ctx.textBaseline = "middle";
+  ctx.fillText(s, x, y);
+}
+function wrap(s, maxW, size) {
+  ctx.font = "600 " + size + "px 'Segoe UI', Arial, sans-serif";
+  const words = s.split(" "), lines = []; let cur = "";
+  for (const w of words) {
+    const t = cur ? cur + " " + w : w;
+    if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+function header(title) {
+  text(title, 120, 17, 16, WHITE);
+  ctx.fillStyle = "#1a1a1a"; ctx.fillRect(0, 33, 240, 1);
+}
+function backArrow() { // small left chevron, like the device's back button
+  ctx.strokeStyle = GREY; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(16, 11); ctx.lineTo(10, 17); ctx.lineTo(16, 23); ctx.stroke();
+}
+
+function drawList(title, items, sel, opts) {
+  opts = opts || {};
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, 240, 240);
+  header(title); if (!opts.noBack) backArrow();
+  const top = opts.top || 40, h = opts.h || 32, gap = 6;
+  const visible = Math.floor((236 - top) / (h + gap));
+  let first = 0;
+  if (items.length > visible) first = Math.min(Math.max(0, sel - Math.floor(visible / 2)), items.length - visible);
+  for (let i = first; i < Math.min(items.length, first + visible); i++) {
+    const y = top + (i - first) * (h + gap);
+    const on = i === sel;
+    rr(6, y, 228, h, 6); ctx.fillStyle = on ? ORANGE : BTN; ctx.fill();
+    const label = items[i];
+    let size = 15;
+    ctx.font = "600 " + size + "px 'Segoe UI', Arial, sans-serif";
+    while (ctx.measureText(label).width > 200 && size > 9) { size--; ctx.font = "600 " + size + "px 'Segoe UI', Arial, sans-serif"; }
+    text(label, opts.leftAlign ? 16 : 120, y + h / 2 + 1, size, on ? "#000000" : (label === "Discard seed" ? "#ff453a" : WHITE), opts.leftAlign ? "left" : "center");
+  }
+  if (items.length > visible) {
+    const trackH = 196, th = Math.max(14, trackH * visible / items.length);
+    ctx.fillStyle = "#333"; rr(235, 40, 3, trackH, 1); ctx.fill();
+    ctx.fillStyle = ORANGE; rr(235, 40 + (trackH - th) * first / (items.length - visible), 3, th, 1); ctx.fill();
+  }
+}
+
+function icon(kind, cx, cy, color) {
+  ctx.save(); ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 3; ctx.lineCap = "round";
+  if (kind === "scan") {
+    rr(cx - 13, cy - 11, 26, 22, 3); ctx.stroke();
+    ctx.fillRect(cx - 7, cy - 5, 5, 5); ctx.fillRect(cx + 2, cy - 5, 5, 5); ctx.fillRect(cx - 7, cy + 2, 5, 4);
+  } else if (kind === "seeds") {
+    ctx.beginPath(); ctx.arc(cx, cy - 5, 7, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx, cy + 2); ctx.lineTo(cx, cy + 13); ctx.moveTo(cx, cy + 8); ctx.lineTo(cx + 5, cy + 8); ctx.stroke();
+  } else if (kind === "tools") {
+    ctx.beginPath(); ctx.moveTo(cx - 10, cy + 10); ctx.lineTo(cx + 8, cy - 8); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx + 8, cy - 8, 5, 0.3, Math.PI * 1.6); ctx.stroke();
+  } else if (kind === "settings") {
+    ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.stroke();
+    for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * 8, cy + Math.sin(a) * 8); ctx.lineTo(cx + Math.cos(a) * 12, cy + Math.sin(a) * 12); ctx.stroke(); }
+  }
+  ctx.restore();
+}
+
+function drawHome(sel) {
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, 240, 240);
+  text("Home", 120, 17, 16, WHITE);
+  // power / lock icon
+  ctx.strokeStyle = GREY; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(224, 18, 6, -Math.PI * 0.35, Math.PI * 1.35); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(224, 9); ctx.lineTo(224, 17); ctx.stroke();
+  const tiles = [["Scan", "scan"], ["Seeds", "seeds"], ["Tools", "tools"], ["Settings", "settings"]];
+  tiles.forEach((t, i) => {
+    const x = 8 + (i % 2) * 114, y = 40 + Math.floor(i / 2) * 96;
+    const on = i === sel;
+    rr(x, y, 110, 90, 8); ctx.fillStyle = on ? ORANGE : BTN; ctx.fill();
+    icon(t[1], x + 55, y + 36, on ? "#000" : ORANGE);
+    text(t[0], x + 55, y + 70, 15, on ? "#000" : WHITE);
+  });
+}
+
+function drawStatus(title, headline, lines, buttons, sel, kind) {
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, 240, 240);
+  header(title); backArrow();
+  let y = 52;
+  if (kind) {
+    const col = kind === "warn" ? ORANGE : "#30D158";
+    ctx.strokeStyle = col; ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (kind === "warn") { ctx.moveTo(120, 42); ctx.lineTo(136, 70); ctx.lineTo(104, 70); ctx.closePath(); ctx.stroke(); text("!", 120, 60, 16, col); }
+    else { ctx.arc(120, 56, 14, 0, Math.PI * 2); ctx.stroke(); ctx.beginPath(); ctx.moveTo(113, 56); ctx.lineTo(118, 62); ctx.lineTo(128, 50); ctx.stroke(); }
+    y = 86;
+  }
+  if (headline) { text(headline, 120, y, 16, WHITE); y += 22; }
+  for (const l of lines) {
+    for (const w of wrap(l, 220, 13)) { text(w, 120, y, 13, "#d0d0d0", "center", "400"); y += 17; }
+  }
+  const h = 32, gap = 6;
+  const startY = 236 - buttons.length * (h + gap) + gap;
+  buttons.forEach((b, i) => {
+    const by = startY + i * (h + gap), on = i === sel;
+    rr(6, by, 228, h, 6); ctx.fillStyle = on ? ORANGE : BTN; ctx.fill();
+    text(b, 120, by + h / 2 + 1, 15, on ? "#000" : WHITE);
+  });
+}
+
+function drawQR(title, matrix, caption, frameInfo) {
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, 240, 240);
+  header(title); backArrow();
+  const n = matrix.length, quiet = 2;
+  const px = Math.max(1, Math.floor(190 / (n + quiet * 2)));
+  const size = (n + quiet * 2) * px;
+  const x0 = Math.floor((240 - size) / 2), y0 = 38;
+  ctx.fillStyle = "#fff"; ctx.fillRect(x0, y0, size, size);
+  ctx.fillStyle = "#000";
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++)
+    if (matrix[y][x] === "1") ctx.fillRect(x0 + (x + quiet) * px, y0 + (y + quiet) * px, px, px);
+  if (caption) text(caption, 120, y0 + size + 10 > 232 ? 232 : y0 + size + 11, 11, GREY, "center", "400");
+  if (frameInfo) {
+    ctx.fillStyle = "#333"; ctx.fillRect(20, 232, 200, 4);
+    ctx.fillStyle = ORANGE; ctx.fillRect(20, 232, 200 * frameInfo, 4);
+  }
+}
+
+function drawScan(progress) {
+  ctx.fillStyle = "#050505"; ctx.fillRect(0, 0, 240, 240);
+  // fake camera view
+  ctx.fillStyle = "#111"; for (let i = 0; i < 240; i += 12) { ctx.fillRect(i, 0, 1, 240); ctx.fillRect(0, i, 240, 1); }
+  ctx.strokeStyle = ORANGE; ctx.lineWidth = 3;
+  const m = 40, L = 22;
+  [[m, m, 1, 1], [240 - m, m, -1, 1], [m, 240 - m, 1, -1], [240 - m, 240 - m, -1, -1]].forEach(([x, y, sx, sy]) => {
+    ctx.beginPath(); ctx.moveTo(x + sx * L, y); ctx.lineTo(x, y); ctx.lineTo(x, y + sy * L); ctx.stroke();
+  });
+  ctx.fillStyle = "#fff"; const q = 9, o = 78;
+  for (let y = 0; y < q; y++) for (let x = 0; x < q; x++) if ((x * 7 + y * 3 + x * y) % 3 !== 0) ctx.fillRect(o + x * 9, o + y * 9, 8, 8);
+  ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(0, 206, 240, 34);
+  text("Scanning transaction...", 120, 216, 13, WHITE);
+  ctx.fillStyle = "#333"; ctx.fillRect(30, 228, 180, 5);
+  ctx.fillStyle = ORANGE; ctx.fillRect(30, 228, 180 * progress, 5);
+}
+
+function drawReview(sel) {
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, 240, 240);
+  header("Review Transaction"); backArrow();
+  const rows = [["1 input", "120,000 sats"], ["recipient 1", "95,000 sats"], ["fee", "1,240 sats"]];
+  rows.forEach((r, i) => {
+    const y = 48 + i * 30;
+    text(r[0], 14, y + 10, 14, GREY, "left", "400");
+    text(r[1], 226, y + 10, 14, WHITE, "right");
+  });
+  ["Recipients / Change", "Next"].forEach((b, i) => {
+    const y = 160 + i * 38, on = i === sel;
+    rr(6, y, 228, 32, 6); ctx.fillStyle = on ? ORANGE : BTN; ctx.fill();
+    text(b, 120, y + 17, 15, on ? "#000" : WHITE);
+  });
+}
+
+function drawSigning(st) {
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, 240, 240);
+  header("Signing...");
+  const names = { secp: "secp256k1", p521: "P-521", shrincs: "SHRINCS" };
+  st.schemes.forEach((s, i) => {
+    const y = 70 + i * 52;
+    const done = st.done[s], active = st.current === s;
+    text(names[s], 20, y, 15, active || done ? WHITE : GREY, "left");
+    if (s === "shrincs") {
+      ctx.fillStyle = "#333"; rr(20, y + 16, 200, 10, 5); ctx.fill();
+      const p = done ? 1 : active ? st.progress : 0;
+      if (p > 0) { ctx.fillStyle = ORANGE; rr(20, y + 16, Math.max(10, 200 * p), 10, 5); ctx.fill(); }
+    }
+    if (done) {
+      ctx.strokeStyle = "#30D158"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(196, y); ctx.lineTo(203, y + 7); ctx.lineTo(216, y - 8); ctx.stroke();
+    } else if (active && s !== "shrincs") {
+      ctx.strokeStyle = ORANGE; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(206, y, 8, st.spin, st.spin + Math.PI * 1.4); ctx.stroke();
+    }
+  });
+}
+
+/* ---------------- app state ---------------- */
+let mode = "snake";            // "snake" | "signer"
+let game = new SnakeGame();
+const matcher = new UnlockMatcher(DEMO_UNLOCK);
+let ui = null;
+
+function lock() {
+  mode = "snake"; game = new SnakeGame(); matcher.reset(); ui = null;
+}
+
+const SCREENS = {
+  home: { draw() { drawHome(ui.sel); },
+    key(k) {
+      if (k === LEFT) return lock();
+      if (k === RIGHT) ui.sel = ui.sel % 2 === 0 ? ui.sel + 1 : ui.sel - 1;
+      if (k === DOWN) ui.sel = (ui.sel + 2) % 4;
+      if (k === UP) ui.sel = (ui.sel + 2) % 4;
+      if (isSelect(k)) {
+        if (ui.sel === 0) go("scan");
+        else if (ui.sel === 1) go("seeds");
+        else go("simple", { title: ui.sel === 2 ? "Tools" : "Settings", items: ui.sel === 2 ? ["Address explorer", "Verify address"] : ["Network", "QR density", "P2MR: Enabled"] });
+      }
+    }, back: lock },
+  simple: { draw() { drawList(ui.title, ui.items, ui.sel); },
+    key(k) { listKeys(k, ui.items.length, () => {}); }, back() { go("home", { sel: ui.title === "Tools" ? 2 : 3 }); } },
+  seeds: { draw() { drawList("Seeds", [DEMO_FP, "Load a seed"], ui.sel, { leftAlign: true }); },
+    key(k) { listKeys(k, 2, i => { if (i === 0) go("seedopts"); else go("simple", { title: "Load a seed", items: ["Scan a SeedQR", "Enter 12-word seed", "Enter 24-word seed"] }); }); },
+    back() { go("home", { sel: 1 }); } },
+  seedopts: { draw() { drawList("Seed Options", ["Scan transaction", "Export xpub", "P2MR wallet", "Address explorer", "Backup seed", "Discard seed"], ui.sel); },
+    key(k) { listKeys(k, 6, i => { if (i === 0) go("scan"); else if (i === 2) go("wallet"); }); },
+    back() { go("seeds"); } },
+  wallet: { draw() { drawStatus("P2MR Wallet", "Test network only", ["Experimental signatures. Never send real bitcoin to this wallet."], ["Export wallet", "Show address"], ui.sel, "warn"); },
+    key(k) { listKeys(k, 2, i => go(i === 0 ? "export" : "address")); },
+    back() { go("seedopts", { sel: 2 }); } },
+  export: { draw() { drawQR("P2MR Wallet", QR.export, "Demo wallet export"); }, key(k) { if (isSelect(k) || k === LEFT) this.back(); }, back() { go("wallet", { sel: 0 }); } },
+  address: { draw() { drawQR("P2MR Address", QR.address, "receive address #0 (demo)"); }, key(k) { if (isSelect(k) || k === LEFT) this.back(); }, back() { go("wallet", { sel: 1 }); } },
+  scan: { enter() { ui.t0 = performance.now(); },
+    draw() { const p = Math.min(1, (performance.now() - ui.t0) / 1800); drawScan(p); if (p >= 1) go("signer"); },
+    key(k) { if (k === LEFT) this.back(); }, back() { go("home", { sel: 0 }); } },
+  signer: { draw() { drawList("Select Signer", [DEMO_FP, "Scan a SeedQR", "Enter 12-word seed"], ui.sel, { leftAlign: true }); },
+    key(k) { listKeys(k, 3, i => { if (i === 0) go("review"); }); }, back() { go("home", { sel: 0 }); } },
+  review: { draw() { drawReview(ui.sel); },
+    key(k) {
+      if (k === UP || k === DOWN) ui.sel = 1 - ui.sel;
+      if (k === LEFT) return this.back();
+      if (isSelect(k)) go(ui.sel === 0 ? "recipients" : "change");
+    }, back() { go("signer"); } },
+  recipients: { draw() { drawStatus("Will Send", "95,000 sats", ["tb1qdemo...recipient (demo)", "recipient 1"], ["Next"], 0); },
+    key(k) { if (isSelect(k)) go("change"); if (k === LEFT) this.back(); }, back() { go("review", { sel: 0 }); } },
+  change: { draw() { drawStatus("Your Change", "23,760 sats", ["change address #0 (demo)", "Verified: belongs to this wallet"], ["Next"], 0, "ok"); },
+    key(k) { if (isSelect(k)) go("signwith"); if (k === LEFT) this.back(); }, back() { go("review", { sel: 1 }); } },
+  signwith: { draw() { drawList("Sign With", SIGN_TYPES.map(t => t.name), ui.sel, { leftAlign: true, h: 30 }); },
+    key(k) { listKeys(k, SIGN_TYPES.length, i => go("approve", { type: i })); }, back() { go("change"); } },
+  approve: { draw() { const t = SIGN_TYPES[ui.type]; drawStatus("Sign Transaction", null, [t.name, "Signatures: demo size", "Fee rate: 4.1 sat/vB"], ["Approve transaction"], 0); },
+    key(k) { if (isSelect(k)) go("signing", { type: ui.type }); if (k === LEFT) this.back(); }, back() { go("signwith", { sel: ui.type }); } },
+  signing: { enter() { const t = SIGN_TYPES[ui.type]; ui.schemes = t.schemes; ui.done = {}; ui.idx = 0; ui.current = t.schemes[0]; ui.t0 = performance.now(); ui.progress = 0; ui.spin = 0; },
+    draw() {
+      const el = performance.now() - ui.t0;
+      const dur = ui.current === "shrincs" ? 2600 : 700;
+      ui.progress = Math.min(1, el / dur); ui.spin += 0.25;
+      drawSigning(ui);
+      if (ui.progress >= 1) {
+        ui.done[ui.current] = true; ui.idx++;
+        if (ui.idx >= ui.schemes.length) { drawSigning(ui); setTimeout(() => { if (ui && ui.name === "signing") go("signed"); }, 500); ui.current = null; ui.t0 = Infinity; }
+        else { ui.current = ui.schemes[ui.idx]; ui.t0 = performance.now(); }
+      }
+    }, key() {}, back() {} },
+  signed: { enter() { ui.frame = 0; ui.t0 = performance.now(); },
+    draw() { if (performance.now() - ui.t0 > 350) { ui.frame = (ui.frame + 1) % QR.frames.length; ui.t0 = performance.now(); }
+      drawQR("Signed PSBT", QR.frames[ui.frame], "frame " + (ui.frame + 1) + " of " + QR.frames.length + " (demo)", (ui.frame + 1) / QR.frames.length); },
+    key(k) { if (isSelect(k) || k === LEFT) go("home", { sel: 0 }); }, back() { go("home", { sel: 0 }); } },
+};
+
+function isSelect(k) { return k === PRESS || k === "KEY1" || k === "KEY2" || k === "KEY3"; }
+function listKeys(k, n, onSelect) {
+  if (k === DOWN) ui.sel = (ui.sel + 1) % n;
+  if (k === UP) ui.sel = (ui.sel + n - 1) % n;
+  if (k === LEFT) return SCREENS[ui.name].back();
+  if (isSelect(k)) onSelect(ui.sel);
+}
+function go(name, extra) {
+  ui = Object.assign({ name, sel: 0 }, extra || {});
+  const s = SCREENS[name];
+  if (s.enter) s.enter();
+}
+
+function onKey(k) {
+  if (mode === "snake") {
+    if (matcher.press(k)) { mode = "signer"; go("home"); return; }
+    game.press(k);
+  } else if (ui) {
+    SCREENS[ui.name].key(k);
+  }
+}
+
+/* ---------------- loop ---------------- */
+let lastStep = performance.now();
+function frame(now) {
+  if (mode === "snake") {
+    if (now - lastStep >= 160) { lastStep = now; game.step(); }
+    drawSnake(game);
+  } else if (ui) {
+    SCREENS[ui.name].draw();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---------------- input ---------------- */
+document.querySelectorAll("button.key").forEach(b => {
+  const k = b.dataset.key;
+  b.addEventListener("pointerdown", e => { e.preventDefault(); b.classList.add("down"); onKey(k); });
+  const up = () => b.classList.remove("down");
+  b.addEventListener("pointerup", up); b.addEventListener("pointerleave", up); b.addEventListener("pointercancel", up);
+});
+const KEYMAP = {
+  ArrowUp: UP, ArrowDown: DOWN, ArrowLeft: LEFT, ArrowRight: RIGHT,
+  w: UP, s: DOWN, a: LEFT, d: RIGHT, W: UP, S: DOWN, A: LEFT, D: RIGHT,
+  Enter: PRESS, " ": PRESS, "1": "KEY1", "2": "KEY2", "3": "KEY3",
+};
+window.addEventListener("keydown", e => {
+  const k = KEYMAP[e.key];
+  if (!k) return;
+  e.preventDefault();
+  if (e.repeat && mode === "signer") return;
+  onKey(k);
+  document.querySelectorAll('button.key[data-key="' + k + '"]').forEach(b => b.classList.add("down"));
+});
+window.addEventListener("keyup", e => {
+  const k = KEYMAP[e.key];
+  if (k) document.querySelectorAll('button.key[data-key="' + k + '"]').forEach(b => b.classList.remove("down"));
+});
+
+// exposed for automated checks only
+window.__demo = { state: () => ({ mode, screen: ui && ui.name, snake: game.state }), key: onKey };
+</script>
+</body>
+</html>

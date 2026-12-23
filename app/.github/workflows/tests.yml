@@ -1,0 +1,162 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# Explicitly restrict the auto-provisioned GITHUB_TOKEN to the least privilege required
+# for this workflow.
+permissions:
+  contents: read
+
+concurrency:
+  # Concurrency group that uses the workflow name and PR number if available
+  # or commit SHA as a fallback. If a new build is triggered under that
+  # concurrency group while a previous build is running it will be canceled.
+  # Repeated pushes to a PR will cancel all previous builds, while multiple
+  # merges to main will not cancel.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  # Used by the `Version` class so it can identify the current fork
+  PR_AUTHOR: ${{ github.event.pull_request.user.login || github.actor }}
+
+  # Used by `Version`. We want the PR author's latest commit hash if this is a PR
+  # but the default SHA env var reflects a new commit into the target repo.
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # The app is a pure reader of language packs — it neither bundles nor pins them
+  # in-tree. CI builds them here from a pinned pack-repo ref so the language test suite
+  # runs in full instead of skipping for lack of packs. Keep PACK_REF in lockstep with
+  # the seedsigner-lvgl-screens repo's PACK_REF so app, screens, and device build
+  # byte-identical packs; bump them together.
+  PACK_REPO: kdmukAI-bot/seedsigner-language-packs
+  PACK_REF: a9e39dabf60e093bb3d1494eb4728f83342c878b
+
+  # Native BC-UR (cUR) CPython binding. The pure-Python ur2 fallback was removed from the UR
+  # seams, so the ~14 @requires_native_ur tests SKIP unless the compiled `uUR` module is present.
+  # cUR is a public standalone repo that bundles its own SHA-256 (no OpenSSL/mbedTLS), so the host
+  # build is a plain tokenless pip install. Built per matrix leg (a C extension is Python-ABI-
+  # specific — it cannot be built once and shared as an artifact the way the packs are). Keep
+  # CUR_REF in lockstep with the cUR submodule pin in seedsigner-raspi-lvgl (host/Pi binding);
+  # builder's deps/cUR may lag by the host-binding commit, which the MicroPython build doesn't need.
+  CUR_REPO: kdmukAI-bot/cUR
+  CUR_REF: fd7b03f522fd8072a7e7528bfae6729304b22886
+
+jobs:
+  build-language-packs:
+    # Build the runtime language packs from the pinned pack repo, inside its pinned,
+    # public GHCR toolchain image (build_packs.sh pulls it). Built once here — packs are
+    # Python-version-independent — and shared with the test matrix via an artifact, so
+    # the pack-dependent language tests actually run instead of skipping.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout language-packs (pinned) with submodules
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PACK_REPO }}
+          ref: ${{ env.PACK_REF }}
+          # its seedsigner-translations .po source is a submodule build_packs.sh needs
+          submodules: recursive
+          path: seedsigner-language-packs
+      - name: Build language packs
+        run: seedsigner-language-packs/scripts/build_packs.sh --out-dir "$GITHUB_WORKSPACE/lang-packs"
+      - name: Upload language packs
+        uses: actions/upload-artifact@v4
+        with:
+          name: lang-packs
+          path: lang-packs
+          retention-days: 1
+
+  test:
+    needs: build-language-packs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        # 3.10: currently used by Seedsigner
+        # 3.12: latest stable Python as upper test bound
+        python-version: ["3.10", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Needs to also pull the seedsigner-translations repo
+          submodules: recursive
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            tests/requirements.txt
+      - name: Install dependencies
+        run: |
+          sudo apt-get install libzbar0
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r tests/requirements.txt -r l10n/requirements-l10n.txt
+          pip install -e .
+      - name: Build native cUR (uUR) binding
+        # Build the host `uUR` CPython extension from the pinned cUR ref so the UR-path tests run
+        # instead of skipping. Public repo -> tokenless git+https; bundled SHA-256, no external
+        # crypto deps. Runs in every matrix leg (ABI-specific build). The build-free
+        # tests/test_ur_native_adapters.py still covers the seam when uUR is absent, so a clean
+        # clone / local dev without cUR stays green.
+        run: pip install "git+https://github.com/${{ env.CUR_REPO }}.git@${{ env.CUR_REF }}"
+      - name: Compile translations
+        run: python setup.py compile_catalog
+      # No-packs scenario (the other half of the screens CI model, §5): src/lang-packs is
+      # still empty here — packs are downloaded in the next step — so this guards the
+      # pure-reader invariant, that with NO packs the pack-dependent language tests SKIP
+      # cleanly and the English-only tests PASS (never fail), keeping a clean clone / an
+      # English-only build a supported config. Folded in before the download (a targeted
+      # subset) rather than as a separate job, so it reuses this job's setup + install.
+      - name: Test with no packs (English-only invariant)
+        run: |
+          python -m pytest \
+            tests/test_english_only_without_packs.py \
+            tests/test_l10n.py \
+            tests/test_flows_l10n.py \
+            tests/test_locale_picker.py \
+            tests/test_compat_mo.py \
+            tests/test_l10n_micropython.py \
+            --color=yes -vv
+      - name: Download language packs
+        # The app reads packs from src/lang-packs (CWD-relative "lang-packs" root); with
+        # them present the full language suite below runs instead of skipping.
+        uses: actions/download-artifact@v4
+        with:
+          name: lang-packs
+          path: src/lang-packs
+      - name: Test with pytest
+        run: |
+          mkdir -p artifacts
+          python -m pytest \
+            --color=yes \
+            --cov=seedsigner \
+            --cov-branch \
+            --durations 5 \
+            -vv
+      - name: Generate screenshots
+        run: |
+          python -m pytest tests/screenshot_generator/generator.py \
+            --color=yes \
+            --cov=seedsigner \
+            --cov-append \
+            --cov-branch \
+            --cov-report html:./artifacts/cov_html \
+            -vv
+          cp -r ./seedsigner-screenshots ./artifacts/
+      - name: Coverage report
+        run: coverage report
+      - name: Archive CI Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-artifacts-${{ matrix.python-version }}
+          path: artifacts/**
+          retention-days: 10
+        # Upload also when tests fail. The workflow result (red/green) will
+        # not be affected by this.
+        if: always()

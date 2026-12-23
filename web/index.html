@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src data:; connect-src 'self' https://mempool.shrincsnet.com https://mcp.shrincsnet.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P2MR wallet</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<main>
+  <header>
+    <h1>P2MR wallet</h1>
+    <p>Try post-quantum signing on a SeedSigner with the <a href="https://github.com/kdmukAI-bot/seedsigner-p2mr-prototype">experimental P2MR firmware</a>, and test coins on <a href="https://shrincsnet.com/" target="_blank" rel="noopener noreferrer">SHRINCSnet</a>.</p>
+  </header>
+
+  <section id="quick" hidden>
+    <h2>Quick start</h2>
+    <p>This page makes a test key, gets test coins, splits them into 10 coins, and prepares a first payment. You scan the key and the payment with the SeedSigner, and sign.</p>
+    <button id="start-quick" class="main">Start</button>
+  </section>
+
+  <section id="key" hidden>
+    <h2>Test key</h2>
+    <p>To load this key, choose Scan on the SeedSigner and point it at this code.</p>
+    <canvas id="key-qr" class="qr"></canvas>
+    <details>
+      <summary>Show the words</summary>
+      <p id="words" class="code"></p>
+    </details>
+    <p class="note">Use it only for test coins. This browser keeps a copy until you start over.</p>
+  </section>
+
+  <section id="connect" hidden>
+    <h2 id="connect-title">Step by step</h2>
+    <p>On the SeedSigner, open a seed, then P2MR wallet, then Export wallet. This page gets only its addresses, and none of its keys.</p>
+    <div class="row">
+      <button id="scan-wallet" class="main">Scan the wallet QR code</button>
+      <button id="make-key">Make a test key first</button>
+    </div>
+    <details id="paste">
+      <summary>Paste the wallet instead</summary>
+      <textarea id="wallet-text" rows="5" spellcheck="false" aria-label="Exported wallet" placeholder="P2MR:..."></textarea>
+      <button id="load-wallet">Use this wallet</button>
+    </details>
+  </section>
+
+  <section id="wallet" hidden>
+    <h2>Wallet</h2>
+    <p id="balance" class="balance"></p>
+    <p id="pending" class="note" hidden></p>
+    <p id="incomplete" class="note" hidden>SHRINCSnet can't look up addresses right now. This counts only the coins that this page knows about.</p>
+    <p class="label">Receive address</p>
+    <p id="address" class="code"></p>
+    <div class="row">
+      <button id="refresh">Check balance</button>
+      <button id="claim">Get test coins</button>
+      <button id="split">Split into 10 coins</button>
+    </div>
+    <p id="faucet-note" class="note" hidden>You can also ask on <a id="faucet" target="_blank" rel="noopener noreferrer">the faucet's own page</a>, then check the balance here.</p>
+  </section>
+
+  <section id="send" hidden>
+    <h2 id="send-title">Send</h2>
+    <div id="split-fields" hidden>
+      <p>This splits every coin into 10 coins of random sizes at the receive address, so that a payment can spend one of them or several. Sign it like a payment.</p>
+      <button id="cancel-split">Make a payment instead</button>
+    </div>
+    <div id="recipient-fields">
+      <label for="recipient">Recipient</label>
+      <div class="field">
+        <textarea id="recipient" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+        <button id="new-address" aria-label="New random address" title="New random address">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.6M20 3.5v5.1h-5.1"/></svg>
+        </button>
+      </div>
+      <p id="random-note" class="note">A random address. Nobody has its keys, so coins sent to it are lost.</p>
+    </div>
+    <div class="pair">
+      <div id="amount-field">
+        <label for="sats">Amount (sats)</label>
+        <input id="sats" type="number" inputmode="numeric" min="330" step="1">
+      </div>
+      <div>
+        <label for="fee-rate">Fee rate (sat/vB)</label>
+        <input id="fee-rate" type="number" inputmode="decimal" autocomplete="off" min="0.1" max="1000" step="any">
+      </div>
+    </div>
+    <div id="inputs-field">
+      <label for="inputs">Inputs</label>
+      <input id="inputs" type="number" inputmode="numeric" min="1" max="1" step="1" value="1">
+      <p id="inputs-note" class="note"></p>
+    </div>
+    <details id="add-message">
+      <summary>Add a message (OP_RETURN)</summary>
+      <input id="message" autocomplete="off" aria-label="Message">
+      <p id="message-note" class="note"></p>
+    </details>
+    <details id="advanced">
+      <summary>Advanced</summary>
+      <fieldset>
+        <legend>Signature</legend>
+        <p class="note">Sizes are for one input.</p>
+        <label><input type="radio" name="signature" value="any" checked> <span><b>Choose on the SeedSigner</b> The fee is set for the largest, Waystone SHRINCS + P-521 + secp256k1.</span></label>
+        <label><input type="radio" name="signature" value="shrincs"> <span><b>Waystone SHRINCS</b> Post-quantum. About 1,610 vB.</span></label>
+        <label><input type="radio" name="signature" value="shrincs_p521"> <span><b>Waystone SHRINCS + P-521</b> One hybrid key: P-521 signs, then SHRINCS signs that too. About 1,660 vB.</span></label>
+        <label><input type="radio" name="signature" value="shrincs_p521_secp256k1"> <span><b>Waystone SHRINCS + P-521 + secp256k1</b> One hybrid key of all three. About 1,680 vB.</span></label>
+        <label><input type="radio" name="signature" value="p521"> <span><b>Waystone P-521</b> Elliptic curve. About 200 vB.</span></label>
+        <label><input type="radio" name="signature" value="p521_secp256k1"> <span><b>Waystone P-521 + secp256k1</b> One hybrid key of two curves. About 230 vB.</span></label>
+        <label><input type="radio" name="signature" value="hashcover_shrincs"> <span><b>HashCover SHRINCS</b> The same SHRINCS key, through the competing HashCover proposal. About 1,610 vB.</span></label>
+        <label><input type="radio" name="signature" value="hashcover_shrincs_secp256k1"> <span><b>HashCover SHRINCS + secp256k1</b> A HashCover script that checks two separate signatures. About 1,630 vB.</span></label>
+        <label><input type="radio" name="signature" value="hashcover_secp256k1"> <span><b>HashCover secp256k1</b> Bitcoin's usual curve, in a HashCover leaf. About 180 vB.</span></label>
+      </fieldset>
+    </details>
+    <button id="create" class="main">Create the transaction</button>
+  </section>
+
+  <section id="sign" hidden>
+    <h2>Sign</h2>
+    <p>On the SeedSigner, choose Scan and point it at this code.</p>
+    <canvas id="qr" class="qr"></canvas>
+    <p id="unsigned-note" class="note"></p>
+    <label for="density">QR density</label>
+    <input id="density" type="range" min="40" max="300" step="20" value="120">
+    <div class="row">
+      <button id="scan-signed" class="main">Scan the signed transaction</button>
+    </div>
+  </section>
+
+  <section id="finish" hidden>
+    <h2>Broadcast</h2>
+    <dl id="summary"></dl>
+    <button id="broadcast" class="main">Broadcast the transaction</button>
+    <p id="sent" class="note" hidden></p>
+  </section>
+
+  <p id="error" role="alert" hidden></p>
+  <button id="start-over" hidden>Start over</button>
+  <footer class="note">
+    <p>This page has no server of its own. Your browser asks <a href="https://shrincsnet.com/" target="_blank" rel="noopener noreferrer">SHRINCSnet</a> about your balance and for test coins, so SHRINCSnet sees the wallet's addresses and your IP address. Test keys are made in your browser and never leave it.</p>
+  </footer>
+</main>
+
+<dialog id="camera">
+  <h2 id="camera-title"></h2>
+  <div class="finder"><video playsinline muted></video></div>
+  <progress id="camera-progress" max="1" value="0"></progress>
+  <p id="camera-note" class="note"></p>
+  <button id="camera-cancel">Cancel</button>
+</dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>

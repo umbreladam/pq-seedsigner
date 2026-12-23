@@ -1,0 +1,2369 @@
+import logging
+import random
+import time
+
+from binascii import hexlify
+from seedsigner.compat.l10n import gettext as _
+
+from seedsigner.gui.constants import FontAwesomeIconConstants, GUIConstants, SeedSignerIconConstants, StatusType
+from seedsigner.models.qr_type import QRType
+from seedsigner.models.seed import Seed
+from seedsigner.models.settings import Settings, SettingsConstants
+from seedsigner.models.settings_definition import SettingsDefinition
+from seedsigner.models.threads import BaseThread, ThreadsafeCounter
+from seedsigner.views.view import (BackStackView, ButtonOption, ButtonOptionWithoutTranslation,
+    Destination, MainMenuView, NotYetImplementedView, OptionDisabledView, RET_CODE__BACK_BUTTON, View)
+
+logger = logging.getLogger(__name__)
+
+
+
+class SeedsMenuView(View):
+    LOAD = ButtonOption("Load a seed")
+
+    def __init__(self):
+        super().__init__()
+        self.seeds = []
+        for seed in self.controller.storage.seeds:
+            self.seeds.append({
+                "fingerprint": seed.get_fingerprint(self.settings.get_value(SettingsConstants.SETTING__NETWORK))
+            })
+
+
+    def run(self):
+        if not self.seeds:
+            # Nothing to do here unless we have a seed loaded
+            return Destination(LoadSeedView, clear_history=True)
+
+        button_data = []
+        for seed in self.seeds:
+            button_data.append(ButtonOption(seed["fingerprint"], SeedSignerIconConstants.FINGERPRINT))
+        button_data.append(self.LOAD)
+
+        selected_menu_num = self.run_button_list_screen(
+            title=_("In-Memory Seeds"),
+            is_button_text_centered=False,
+            button_data=button_data
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        elif len(self.seeds) > 0 and selected_menu_num < len(self.seeds):
+            selected_seed = self.controller.storage.seeds[selected_menu_num]
+            return Destination(SeedOptionsView, view_args={"seed": selected_seed})
+
+        elif button_data[selected_menu_num] == self.LOAD:
+            return Destination(LoadSeedView)
+
+
+
+class SeedSelectSeedView(View):
+    """
+    Reusable seed selection UI. Prompts the user to select amongst the already-loaded
+    seeds OR to load a seed.
+
+    * `flow`: indicates which user flow is in progress during seed selection (e.g.
+                verify single sig addr or sign message).
+    """
+    SCAN_SEED = ButtonOption("Scan a seed", SeedSignerIconConstants.QRCODE)
+    TYPE_12WORD = ButtonOption("Enter 12-word seed", FontAwesomeIconConstants.KEYBOARD)
+    TYPE_24WORD = ButtonOption("Enter 24-word seed", FontAwesomeIconConstants.KEYBOARD)
+    TYPE_ELECTRUM = ButtonOption("Enter Electrum seed", FontAwesomeIconConstants.KEYBOARD)
+
+
+    def __init__(self, flow: str):
+        super().__init__()
+        self.flow = flow
+
+
+    def run(self):
+        from seedsigner.controller import Controller
+        seeds = self.controller.storage.seeds
+
+        if self.flow == Controller.FLOW__VERIFY_SINGLESIG_ADDR:
+            title = _("Verify Address")
+            if not seeds:
+                text = _("Load the seed to verify")
+            else: 
+                text = _("Select seed to verify")
+
+        elif self.flow == Controller.FLOW__SIGN_MESSAGE:
+            title = _("Sign Message")
+            if not seeds:
+                text = _("Load the seed to sign with")
+            else:
+                text = _("Select seed to sign with")
+
+        else:
+            raise Exception(f"Unsupported `flow` specified: {self.flow}")
+
+        button_data = []
+        for seed in seeds:
+            button_str = seed.get_fingerprint(self.settings.get_value(SettingsConstants.SETTING__NETWORK))
+            button_data.append(ButtonOption(button_str, SeedSignerIconConstants.FINGERPRINT, icon_color="blue"))
+        
+        button_data.append(self.SCAN_SEED)
+        button_data.append(self.TYPE_12WORD)
+        button_data.append(self.TYPE_24WORD)
+
+        if self.settings.get_value(SettingsConstants.SETTING__ELECTRUM_SEEDS) == SettingsConstants.OPTION__ENABLED:
+            button_data.append(self.TYPE_ELECTRUM)
+
+        selected_menu_num = self.run_button_list_screen(
+            title=title,
+            text=text,
+            is_button_text_centered=False,
+            is_bottom_list=True,
+            button_data=button_data,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+        
+        if len(seeds) > 0 and selected_menu_num < len(seeds):
+            # User selected one of the n seeds
+            seed = seeds[selected_menu_num]
+            if self.flow == Controller.FLOW__VERIFY_SINGLESIG_ADDR:
+                return Destination(SeedAddressVerificationView, view_args={"seed": seed})
+
+            elif self.flow == Controller.FLOW__SIGN_MESSAGE:
+                self.controller.sign_message_data["seed"] = seed
+                return Destination(SeedSignMessageConfirmMessageView)
+
+        self.controller.resume_main_flow = self.flow
+
+        if button_data[selected_menu_num] == self.SCAN_SEED:
+            from seedsigner.views.scan_views import ScanView
+            return Destination(ScanView)
+
+        elif button_data[selected_menu_num] in [self.TYPE_12WORD, self.TYPE_24WORD]:
+            from seedsigner.views.seed_views import SeedMnemonicEntryView
+            if button_data[selected_menu_num] == self.TYPE_12WORD:
+                self.controller.storage.init_pending_mnemonic(num_words=12)
+            else:
+                self.controller.storage.init_pending_mnemonic(num_words=24)
+            return Destination(SeedMnemonicEntryView)
+
+        elif button_data[selected_menu_num] == self.TYPE_ELECTRUM:
+            return Destination(SeedElectrumMnemonicStartView)
+
+
+
+"""****************************************************************************
+    Loading seeds, passphrases, etc
+****************************************************************************"""
+class LoadSeedView(View):
+    SEED_QR = ButtonOption("Scan a SeedQR", SeedSignerIconConstants.QRCODE)
+    TYPE_12WORD = ButtonOption("Enter 12-word seed", FontAwesomeIconConstants.KEYBOARD)
+    TYPE_24WORD = ButtonOption("Enter 24-word seed", FontAwesomeIconConstants.KEYBOARD)
+    TYPE_ELECTRUM = ButtonOption("Enter Electrum seed", FontAwesomeIconConstants.KEYBOARD)
+    CREATE = ButtonOption("Create a seed", SeedSignerIconConstants.PLUS)
+
+    def run(self):
+        button_data = [
+            self.SEED_QR,
+            self.TYPE_12WORD,
+            self.TYPE_24WORD,
+        ]
+
+        if self.settings.get_value(SettingsConstants.SETTING__ELECTRUM_SEEDS) == SettingsConstants.OPTION__ENABLED:
+            button_data.append(self.TYPE_ELECTRUM)
+        
+        button_data.append(self.CREATE)
+
+        selected_menu_num = self.run_button_list_screen(
+            title=_("Load a Seed"),
+            is_button_text_centered=False,
+            button_data=button_data
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+        
+        if button_data[selected_menu_num] == self.SEED_QR:
+            from .scan_views import ScanSeedQRView
+            return Destination(ScanSeedQRView)
+        
+        elif button_data[selected_menu_num] == self.TYPE_12WORD:
+            self.controller.storage.init_pending_mnemonic(num_words=12)
+            return Destination(SeedMnemonicEntryView)
+
+        elif button_data[selected_menu_num] == self.TYPE_24WORD:
+            self.controller.storage.init_pending_mnemonic(num_words=24)
+            return Destination(SeedMnemonicEntryView)
+
+        elif button_data[selected_menu_num] == self.TYPE_ELECTRUM:
+            return Destination(SeedElectrumMnemonicStartView)
+
+        elif button_data[selected_menu_num] == self.CREATE:
+            from .tools_views import ToolsMenuView
+            return Destination(ToolsMenuView)
+
+
+
+class SeedMnemonicEntryView(View):
+    def __init__(self, cur_word_index: int = 0, is_calc_final_word: bool=False):
+        super().__init__()
+        self.cur_word_index = cur_word_index
+        self.cur_word = self.controller.storage.get_pending_mnemonic_word(cur_word_index)
+        self.is_calc_final_word = is_calc_final_word
+
+
+    def run(self):
+        from seedsigner.compat import IS_MICROPYTHON
+
+        # Native BIP39-word entry (live prefix match panel) on both platforms. The View
+        # hands over the same flat attrs the native seed_mnemonic_entry_screen reads:
+        # title -> top_nav.title, plus initial_letters + wordlist.
+        #
+        # Fresh-word seed: the joystick (hardware) build seeds the letter picker at "a" as
+        # its starting slot, but the touch build has no picker to position — seeding "a"
+        # there would wrongly pre-enter the letter, so it starts empty. MicroPython is the
+        # de-facto touch build for now; TODO: swap this for a real input-mode signal once
+        # touch-vs-joystick is separated cleanly from the platform.
+        if self.cur_word:
+            initial_letters = list(self.cur_word)   # editing: prefill the existing word
+        elif IS_MICROPYTHON:
+            initial_letters = []                     # touch: empty entry
+        else:
+            initial_letters = ["a"]                  # joystick: picker starts at "a"
+
+        ret = self.run_screen(
+            "seed_mnemonic_entry_screen",
+            # TRANSLATOR_NOTE: Inserts the word number (e.g. "Seed Word #6")
+            title=_("Seed Word #{}").format(self.cur_word_index + 1),  # Human-readable 1-indexing!
+            initial_letters=initial_letters,
+            wordlist=Seed.get_wordlist(wordlist_language_code=self.settings.get_value(SettingsConstants.SETTING__WORDLIST_LANGUAGE)),
+        )
+
+        if ret == RET_CODE__BACK_BUTTON:
+            # This handles two possible scenarios:
+            # 1. Backing out of the first word cancels the mnemonic entry process;
+            #    return to whichever `View` routed us here initially.
+            # 2. Backing out of the current word returns to the previous word.
+            if self.cur_word_index == 0:
+                self.controller.storage.discard_pending_mnemonic()
+            return Destination(BackStackView)
+        
+        # ret will be our new mnemonic word
+        self.controller.storage.update_pending_mnemonic(ret, self.cur_word_index)
+
+        if self.is_calc_final_word and self.cur_word_index == self.controller.storage.pending_mnemonic_length - 2:
+            # Time to calculate the last word. User must decide how they want to specify
+            # the last bits of entropy for the final word.
+            from seedsigner.views.tools_views import ToolsCalcFinalWordFinalizePromptView
+            return Destination(ToolsCalcFinalWordFinalizePromptView)
+
+        if self.is_calc_final_word and self.cur_word_index == self.controller.storage.pending_mnemonic_length - 1:
+            # Time to calculate the last word. User must either select a final word to
+            # contribute entropy to the checksum word OR we assume 0 ("abandon").
+            from seedsigner.views.tools_views import ToolsCalcFinalWordShowFinalWordView
+            return Destination(ToolsCalcFinalWordShowFinalWordView)
+
+        if self.cur_word_index < self.controller.storage.pending_mnemonic_length - 1:
+            return Destination(
+                SeedMnemonicEntryView,
+                view_args={
+                    "cur_word_index": self.cur_word_index + 1,
+                    "is_calc_final_word": self.is_calc_final_word
+                }
+            )
+        else:
+            # Attempt to finalize the mnemonic
+            from seedsigner.models.seed import InvalidSeedException
+            try:
+                self.controller.storage.convert_pending_mnemonic_to_pending_seed()
+            except InvalidSeedException:
+                return Destination(SeedMnemonicInvalidView)
+
+            return Destination(SeedFinalizeView)
+
+
+
+class SeedMnemonicInvalidView(View):
+    EDIT = ButtonOption("Review & edit")
+    DISCARD = ButtonOption("Discard", button_label_color="red")
+
+    def __init__(self):
+        super().__init__()
+        self.mnemonic: list[str] = self.controller.storage.pending_mnemonic
+
+
+    def run(self):
+        button_data = [self.EDIT, self.DISCARD]
+        selected_menu_num = self.run_status_screen(
+            status_type=StatusType.DIRE_WARNING,
+            title=_("Invalid Mnemonic!"),
+            show_back_button=False,
+            text=_("Checksum failure; not a valid seed phrase."),
+            button_data=button_data,
+        )
+
+        if button_data[selected_menu_num] == self.EDIT:
+            return Destination(SeedMnemonicEntryView, view_args={"cur_word_index": 0})
+
+        elif button_data[selected_menu_num] == self.DISCARD:
+            self.controller.storage.discard_pending_mnemonic()
+            return Destination(MainMenuView)
+
+
+
+class SeedFinalizeView(View):
+    FINALIZE = ButtonOption("Done")
+    PASSPHRASE = ButtonOption("BIP-39 Passphrase")
+
+    def __init__(self):
+        super().__init__()
+        self.seed = self.controller.storage.get_pending_seed()
+
+        if not self.seed.has_passphrase:
+            # Expected normal user flow. A freshly-loaded seed has no passphrase yet, so
+            # we can just get the fingerprint directly.
+            self.fingerprint = self.seed.get_fingerprint(network=self.settings.get_value(SettingsConstants.SETTING__NETWORK))
+
+        else:
+            # This view should display the "naked" seed's fingerprint. Normally the
+            # just-loaded seed would be naked, but this is special handling for the
+            # screenshot generator which creates a pending seed w/a passphrase already
+            # set.
+            passphrase = self.seed.passphrase
+            self.seed.set_passphrase("")
+            self.fingerprint = self.seed.get_fingerprint(network=self.settings.get_value(SettingsConstants.SETTING__NETWORK))
+            self.seed.set_passphrase(passphrase)
+
+
+    def run(self):
+        button_data = [self.FINALIZE]
+        self.PASSPHRASE.button_label = self.seed.passphrase_label
+        if self.settings.get_value(SettingsConstants.SETTING__PASSPHRASE) != SettingsConstants.OPTION__DISABLED:
+            button_data.append(self.PASSPHRASE)
+
+        # Native finalize-seed screen (fingerprint readout + bottom buttons). The screen
+        # owns the icon/layout and forces show_back_button off; the View supplies the
+        # fingerprint value + the localized title/label/buttons.
+        selected_menu_num = self.run_screen(
+            "seed_finalize_screen",
+            title=_("Finalize Seed"),
+            fingerprint=self.fingerprint,
+            # TRANSLATOR_NOTE: Label above the seed's master fingerprint value
+            fingerprint_label=_("fingerprint"),
+            button_data=button_data,
+        )
+
+        if button_data[selected_menu_num] == self.FINALIZE:
+            seed = self.controller.storage.finalize_pending_seed()
+            return Destination(SeedOptionsView, view_args={"seed": seed}, clear_history=True)
+
+        elif button_data[selected_menu_num] == self.PASSPHRASE:
+            return Destination(SeedAddPassphraseView)
+
+
+
+class SeedAddPassphraseView(View):
+    """
+    initial_keyboard: used by the screenshot generator to render each different keyboard layout.
+    """
+    def __init__(self, initial_keyboard: str = None):
+        super().__init__()
+        # initial_keyboard is only set by the screenshot generator to preselect a keyboard
+        # layout; real flows leave it None (the native screen defaults to lowercase). Kept as
+        # a plain str so this module stays free of the PIL-backed seed_screens import.
+        self.initial_keyboard = initial_keyboard
+        self.seed = self.controller.storage.get_pending_seed()
+
+
+    def run(self):
+        # Native passphrase-entry screen (on-screen keyboard). Confirm returns the entered
+        # string via the text_entered event; back returns RET_CODE__BACK_BUTTON (no text).
+        # The screenshot generator's KEYBOARD__*_BUTTON_TEXT ids map to the native initial
+        # keyboard mode; real flows leave initial_keyboard None (native default: lowercase).
+        native_keyboard_mode = {"ABC": "upper", "123": "digits", "!@#": "symbols", "*[]": "symbols"}
+        ret = self.run_screen(
+            "seed_add_passphrase_screen",
+            # The native screen titles itself "BIP-39 Passphrase" (parity with the PIL screen,
+            # which hardcoded this and ignored the passed label).
+            title=_("BIP-39 Passphrase"),
+            initial_text=self.seed.passphrase,
+            initial_mode=native_keyboard_mode.get(self.initial_keyboard),
+        )
+
+        # Back = return to where we came from (Finalize for an initial add, Review for an edit)
+        # with no changes applied; the back-stack routes to the right origin.
+        if ret == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        # An empty submit is an explicit "no passphrase" choice. Leave the seed's existing
+        # passphrase untouched so the exit dialog offers Skip (none existed) vs Discard (one
+        # existed) off its current value; the dialog clears the passphrase itself on confirm.
+        if len(ret) == 0:
+            return Destination(SeedAddPassphraseExitDialogView)
+
+        # Non-empty submit: apply and review.
+        self.seed.set_passphrase(ret)
+        return Destination(SeedReviewPassphraseView)
+
+
+
+class SeedAddPassphraseExitDialogView(View):
+    EDIT = ButtonOption("Edit passphrase")
+    DISCARD = ButtonOption("Discard passphrase", button_label_color="red")
+    SKIP = ButtonOption("Skip passphrase")  # NOT red since we're not throwing anything away
+
+    def __init__(self):
+        super().__init__()
+        self.seed = self.controller.storage.get_pending_seed()
+
+
+    def run(self):
+        if self.seed.passphrase:
+            title = _("Discard passphrase?")
+            message = _("Your current passphrase entry will be erased.")
+            button_data = [self.EDIT, self.DISCARD]
+        else:
+            title = _("Skip passphrase?")
+            message = _("You have not entered a passphrase yet.")
+            button_data = [self.EDIT, self.SKIP]
+        
+        selected_menu_num = self.run_status_screen(
+            status_type=StatusType.WARNING,
+            title=title,
+            show_back_button=False,
+            text=message,
+            button_data=button_data,
+        )
+
+        if button_data[selected_menu_num] == self.EDIT:
+            return Destination(SeedAddPassphraseView)
+
+        elif button_data[selected_menu_num] in [self.DISCARD, self.SKIP]:
+            self.seed.set_passphrase("")
+            return Destination(SeedFinalizeView)
+        
+
+
+class SeedReviewPassphraseView(View):
+    """
+        Display the completed passphrase back to the user.
+    """
+    EDIT = ButtonOption("Edit passphrase")
+    DONE = ButtonOption("Done")
+
+    def __init__(self):
+        super().__init__()
+        self.seed = self.controller.storage.get_pending_seed()
+
+
+    def run(self):
+        # Get the before/after fingerprints
+        network = self.settings.get_value(SettingsConstants.SETTING__NETWORK)
+        passphrase = self.seed.passphrase
+        fingerprint_with = self.seed.get_fingerprint(network=network)
+        self.seed.set_passphrase("")
+        fingerprint_without = self.seed.get_fingerprint(network=network)
+        self.seed.set_passphrase(passphrase)
+        
+        button_data = [self.EDIT, self.DONE]
+
+        # Because we have an explicit "Edit" button, we disable "BACK" to keep the
+        # routing options sane.
+        # Native review-passphrase screen (passphrase read-out with hidden-space reveal +
+        # a fingerprint-change line). The screen owns the wrap/reveal; the View supplies the
+        # passphrase, before/after fingerprints, and the localized title + label + buttons.
+        selected_menu_num = self.run_screen(
+            "seed_review_passphrase_screen",
+            title=_("Verify Passphrase"),
+            fingerprint_without=fingerprint_without,
+            fingerprint_with=fingerprint_with,
+            passphrase=self.seed.passphrase,
+            # TRANSLATOR_NOTE: Describes the effect of applying a BIP-39 passphrase; it changes the seed's fingerprint
+            changes_fingerprint_label=_("changes fingerprint"),
+            button_data=button_data,
+            show_back_button=False,
+        )
+
+        if button_data[selected_menu_num] == self.EDIT:
+            return Destination(SeedAddPassphraseView)
+        
+        elif button_data[selected_menu_num] == self.DONE:
+            seed = self.controller.storage.finalize_pending_seed()
+            return Destination(SeedOptionsView, view_args={"seed": seed}, clear_history=True)
+            
+
+            
+class SeedDiscardView(View):
+    KEEP = ButtonOption("Keep seed")
+    DISCARD = ButtonOption("Discard", button_label_color="red")
+
+    def __init__(self, seed: Seed = None):
+        super().__init__()
+        if seed is None:
+            self.is_pending_seed = True
+            self.seed = self.controller.storage.get_pending_seed()
+        else:
+            self.is_pending_seed = False
+            self.seed = seed
+
+
+    def run(self):
+        button_data = [self.KEEP, self.DISCARD]
+
+        fingerprint = self.seed.get_fingerprint(self.settings.get_value(SettingsConstants.SETTING__NETWORK))
+        # TRANSLATOR_NOTE: Inserts the seed fingerprint
+        text = _("Wipe seed {} from the device?").format(fingerprint)
+        selected_menu_num = self.run_status_screen(
+            status_type=StatusType.WARNING,
+            title=_("Discard Seed?"),
+            show_back_button=False,
+            text=text,
+            button_data=button_data,
+        )
+
+        if button_data[selected_menu_num] == self.KEEP:
+            # Use skip_current_view=True to prevent BACK from landing on this warning screen
+            if self.is_pending_seed:
+                return Destination(SeedFinalizeView, skip_current_view=True)
+            else:
+                return Destination(SeedOptionsView, view_args={"seed": self.seed}, skip_current_view=True)
+
+        elif button_data[selected_menu_num] == self.DISCARD:
+            if self.is_pending_seed:
+                self.controller.storage.clear_pending_seed()
+            else:
+                self.controller.discard_seed(self.seed)
+            return Destination(MainMenuView, clear_history=True)
+
+
+
+class SeedElectrumMnemonicStartView(View):
+    """
+    Currently just a warning display before entering an Electrum seed.
+    
+    Could be expanded with a follow-up View to specify Electrum seed type.
+    """
+    def run(self):
+        self.run_status_screen(
+            status_type=StatusType.WARNING,
+            title=_("Electrum Warning"),
+            show_back_button=False,
+            text=_("Some features are disabled for Electrum seeds."),
+        )
+
+        self.controller.storage.init_pending_mnemonic(num_words=12, is_electrum=True)
+
+        return Destination(SeedMnemonicEntryView)
+
+
+
+"""****************************************************************************
+    Views for actions on individual seeds:
+****************************************************************************"""
+class SeedOptionsView(View):
+    SCAN_PSBT = ButtonOption("Scan transaction", SeedSignerIconConstants.QRCODE)
+    EXPORT_XPUB = ButtonOption("Export xpub")
+    P2MR_WALLET = ButtonOption("P2MR wallet", right_icon_name=SeedSignerIconConstants.CHEVRON_RIGHT)
+    EXPLORER = ButtonOption("Address explorer")
+    SIGN_MESSAGE = ButtonOption("Sign message")
+    BACKUP = ButtonOption("Backup seed", right_icon_name=SeedSignerIconConstants.CHEVRON_RIGHT)
+    BIP85_CHILD_SEED = ButtonOption("BIP-85 child seed")
+    DISCARD = ButtonOption("Discard seed", button_label_color="red")
+
+
+    def __init__(self, seed: Seed):
+        super().__init__()
+        self.seed = seed
+
+
+    def run(self):
+        from seedsigner.controller import Controller
+        from seedsigner.views.psbt_views import PSBTOverviewView
+
+        if self.controller.unverified_address:
+            if self.controller.resume_main_flow == Controller.FLOW__VERIFY_SINGLESIG_ADDR:
+                # Jump straight back into the single sig addr verification flow
+                self.controller.resume_main_flow = None
+                return Destination(SeedAddressVerificationView, view_args=dict(seed=self.seed), skip_current_view=True)
+
+        if self.controller.resume_main_flow == Controller.FLOW__ADDRESS_EXPLORER:
+            # Jump straight back into the address explorer script type selection flow
+            # But don't cancel the `resume_main_flow` as we'll still need that after
+            # derivation path is specified.
+            return Destination(SeedExportXpubScriptTypeView, view_args=dict(seed=self.seed, sig_type=SettingsConstants.SINGLE_SIG), skip_current_view=True)
+
+        elif self.controller.resume_main_flow == Controller.FLOW__SIGN_MESSAGE:
+            self.controller.sign_message_data["seed"] = self.seed
+            return Destination(SeedSignMessageConfirmMessageView, skip_current_view=True)
+
+        from seedsigner.views.p2mr_views import is_p2mr_available, is_p2mr_psbt
+        if self.controller.psbt and is_p2mr_psbt(self.controller.psbt):
+            if self.controller.resume_main_flow == Controller.FLOW__PSBT:
+                from seedsigner.views.p2mr_views import P2MROverviewView
+                self.controller.resume_main_flow = None
+                self.controller.psbt_seed = self.seed
+                return Destination(P2MROverviewView, skip_current_view=True)
+
+        elif self.controller.psbt:
+            from seedsigner.models.psbt_parser import PSBTParser
+            if PSBTParser.has_matching_input_fingerprint(self.controller.psbt, self.seed, network=self.settings.get_value(SettingsConstants.SETTING__NETWORK)):
+                if self.controller.resume_main_flow and self.controller.resume_main_flow == Controller.FLOW__PSBT:
+                    # Re-route us directly back to the start of the PSBT flow
+                    self.controller.resume_main_flow = None
+                    self.controller.psbt_seed = self.seed
+                    return Destination(PSBTOverviewView, skip_current_view=True)
+
+        button_data = []
+
+        button_data.append(self.SCAN_PSBT)
+        
+        button_data.append(self.EXPORT_XPUB)
+
+        if is_p2mr_available(self.settings):
+            button_data.append(self.P2MR_WALLET)
+
+        button_data.append(self.EXPLORER)
+        button_data.append(self.BACKUP)
+
+        if self.settings.get_value(SettingsConstants.SETTING__MESSAGE_SIGNING) == SettingsConstants.OPTION__ENABLED:
+            button_data.append(self.SIGN_MESSAGE)
+        
+        if self.settings.get_value(SettingsConstants.SETTING__BIP85_CHILD_SEEDS) == SettingsConstants.OPTION__ENABLED and self.seed.bip85_supported:
+            button_data.append(self.BIP85_CHILD_SEED)
+
+        button_data.append(self.DISCARD)
+        
+        # Native button_list_screen (LVGL). The bespoke SeedOptionsScreen only
+        # set top-nav fingerprint icon + title and a bottom, left-aligned list;
+        # those are all forwarded keys now, so the View passes them directly.
+        selected_menu_num = self.run_button_list_screen(
+            title=self.seed.get_fingerprint(self.settings.get_value(SettingsConstants.SETTING__NETWORK)),
+            button_data=button_data,
+            top_nav_icon_name=SeedSignerIconConstants.FINGERPRINT,
+            top_nav_icon_color=GUIConstants.INFO_COLOR,
+            is_button_text_centered=False,
+            is_bottom_list=True,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            # Force BACK to always return to the Main Menu
+            return Destination(MainMenuView)
+
+        if button_data[selected_menu_num] == self.SCAN_PSBT:
+            from seedsigner.views.scan_views import ScanPSBTView
+            self.controller.psbt_seed = self.seed
+            return Destination(ScanPSBTView)
+
+        elif button_data[selected_menu_num] == self.EXPORT_XPUB:
+            return Destination(SeedExportXpubSigTypeView, view_args=dict(seed=self.seed))
+
+        elif button_data[selected_menu_num] == self.P2MR_WALLET:
+            from seedsigner.views.p2mr_views import P2MRWalletView
+            return Destination(P2MRWalletView, view_args=dict(seed=self.seed))
+
+        elif button_data[selected_menu_num] == self.EXPLORER:
+            self.controller.resume_main_flow = Controller.FLOW__ADDRESS_EXPLORER
+            return Destination(SeedExportXpubScriptTypeView, view_args=dict(seed=self.seed, sig_type=SettingsConstants.SINGLE_SIG))
+
+        elif button_data[selected_menu_num] == self.SIGN_MESSAGE:
+            from seedsigner.views.scan_views import ScanView
+            self.controller.sign_message_data = dict(seed=self.seed)
+            self.controller.resume_main_flow = Controller.FLOW__SIGN_MESSAGE
+            return Destination(ScanView)
+
+        elif button_data[selected_menu_num] == self.BACKUP:
+            return Destination(SeedBackupView, view_args=dict(seed=self.seed))
+
+        elif button_data[selected_menu_num] == self.BIP85_CHILD_SEED:
+            return Destination(SeedBIP85SelectNumWordsView, view_args={"seed": self.seed})
+
+        elif button_data[selected_menu_num] == self.DISCARD:
+            return Destination(SeedDiscardView, view_args=dict(seed=self.seed))
+
+
+
+class SeedBackupView(View):
+    VIEW_WORDS = ButtonOption("View seed words")
+    EXPORT_SEEDQR = ButtonOption("Export as SeedQR")
+
+    def __init__(self, seed: Seed):
+        super().__init__()
+        self.seed = seed
+    
+
+    def run(self):
+        button_data = [self.VIEW_WORDS]
+
+        if self.seed.seedqr_supported:
+            button_data.append(self.EXPORT_SEEDQR)
+
+        selected_menu_num = self.run_button_list_screen(
+            title=_("Backup Seed"),
+            button_data=button_data,
+            is_bottom_list=True,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        elif button_data[selected_menu_num] == self.VIEW_WORDS:
+            return Destination(SeedWordsWarningView, view_args={"seed": self.seed})
+
+        elif button_data[selected_menu_num] == self.EXPORT_SEEDQR:
+            return Destination(SeedTranscribeSeedQRFormatView, view_args={"seed": self.seed})
+
+
+
+"""****************************************************************************
+    Export Xpub flow
+****************************************************************************"""
+class SeedExportXpubSigTypeView(View):
+    SINGLE_SIG = ButtonOption("Single Sig", return_data=SettingsConstants.SINGLE_SIG)
+    MULTISIG = ButtonOption("Multisig", return_data=SettingsConstants.MULTISIG)
+
+    def __init__(self, seed: Seed):
+        super().__init__()
+        self.seed = seed
+
+
+    def run(self):
+        if len(self.settings.get_value(SettingsConstants.SETTING__SIG_TYPES)) == 1:
+            # Nothing to select; skip this screen
+            return Destination(SeedExportXpubScriptTypeView, view_args={"seed": self.seed, "sig_type": self.settings.get_value(SettingsConstants.SETTING__SIG_TYPES)[0]}, skip_current_view=True)
+
+        button_data = [self.SINGLE_SIG, self.MULTISIG]
+
+        selected_menu_num = self.run_button_list_screen(
+            title=_("Export Xpub"),
+            button_data=button_data
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        return Destination(SeedExportXpubScriptTypeView, view_args={"seed": self.seed, "sig_type": button_data[selected_menu_num].return_data})
+
+
+
+class SeedExportXpubScriptTypeView(View):
+    def __init__(self, seed: Seed, sig_type: str):
+        super().__init__()
+        self.seed = seed
+        self.sig_type = sig_type
+
+
+    def run(self):
+        from seedsigner.controller import Controller
+        from .tools_views import ToolsAddressExplorerAddressTypeView
+        args = {"seed": self.seed, "sig_type": self.sig_type}
+
+        script_types = self.settings.get_value(SettingsConstants.SETTING__SCRIPT_TYPES)
+
+        if self.seed.script_override:
+            # This seed only allows one script type
+            # TODO: Does it matter if the Settings don't have the override script type
+            # enabled?
+            script_types = [self.seed.script_override]
+
+        if len(script_types) == 1:
+            # Nothing to select; skip this screen
+            args["script_type"] = script_types[0]
+
+            if self.controller.resume_main_flow == Controller.FLOW__ADDRESS_EXPLORER:
+                del args["sig_type"]
+                return Destination(ToolsAddressExplorerAddressTypeView, view_args=args, skip_current_view=True)
+            else:
+                return Destination(SeedExportXpubQRFormatView, view_args=args, skip_current_view=True)
+        
+        title = _("Export Xpub")
+        if self.controller.resume_main_flow == Controller.FLOW__ADDRESS_EXPLORER:
+            title = _("Address Explorer")
+
+        button_data = []
+        for script_type, display_name in SettingsConstants.ALL_SCRIPT_TYPES:
+            if script_type in self.settings.get_value(SettingsConstants.SETTING__SCRIPT_TYPES):
+                button_data.append(ButtonOption(display_name, return_data=script_type))
+
+        selected_menu_num = self.run_button_list_screen(
+            title=title,
+            is_button_text_centered=False,
+            button_data=button_data,
+            is_bottom_list=True,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            # If previous view is SeedOptionsView then that should be where resume_main_flow started (otherwise it would have been skipped).
+            if len(self.controller.back_stack) >= 2 and self.controller.back_stack[-2].View_cls == SeedOptionsView:
+                self.controller.resume_main_flow = None
+            return Destination(BackStackView)
+
+        else:
+            args["script_type"] = button_data[selected_menu_num].return_data
+
+            if args["script_type"] == SettingsConstants.CUSTOM_DERIVATION:
+                return Destination(SeedExportXpubCustomDerivationView, view_args=args)
+
+            if self.controller.resume_main_flow == Controller.FLOW__ADDRESS_EXPLORER:
+                del args["sig_type"]
+                return Destination(ToolsAddressExplorerAddressTypeView, view_args=args)
+            else:
+                return Destination(SeedExportXpubQRFormatView, view_args=args)
+
+
+
+class SeedExportXpubCustomDerivationView(View):
+    def __init__(self, seed: Seed, sig_type: str, script_type: str):
+        super().__init__()
+        self.seed = seed
+        self.sig_type = sig_type
+        self.script_type = script_type
+        self.custom_derivation_path = "m/"
+
+
+    def run(self):
+        from seedsigner.controller import Controller
+        # Native keyboard_screen (derivation-path charset). Layout cfg formerly hardcoded in
+        # the PIL SeedExportXpubCustomDerivationScreen; the path is parsed app-side downstream.
+        ret = self.run_screen(
+            "keyboard_screen",
+            title=_("Derivation Path"),
+            keys=list("/'0123456789"),
+            cols=6,
+            show_save_button=True,
+            initial_value=self.custom_derivation_path,
+        )
+
+        if ret == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+        
+        # ret will be the custom derivation path
+        custom_derivation = ret
+
+        if self.controller.resume_main_flow == Controller.FLOW__ADDRESS_EXPLORER:
+            from .tools_views import ToolsAddressExplorerAddressTypeView
+            return Destination(ToolsAddressExplorerAddressTypeView, view_args=dict(seed=self.seed, script_type=self.script_type, custom_derivation=custom_derivation))
+
+        return Destination(
+            SeedExportXpubQRFormatView,
+            view_args={
+                "seed": self.seed,
+                "sig_type": self.sig_type,
+                "script_type": self.script_type,
+                "custom_derivation": custom_derivation,
+            }
+        )
+
+
+
+class SeedExportXpubQRFormatView(View):
+    def __init__(self, seed: Seed, sig_type: str, script_type: str, custom_derivation: str = None):
+        super().__init__()
+        self.seed = seed
+        self.sig_type = sig_type
+        self.script_type = script_type
+        self.custom_derivation = custom_derivation
+
+
+    def run(self):
+        args = {
+            "seed": self.seed,
+            "sig_type": self.sig_type,
+            "script_type": self.script_type,
+            "custom_derivation": self.custom_derivation,
+        }
+        if len(self.settings.get_value(SettingsConstants.SETTING__XPUB_QR_FORMAT)) == 1:
+            # Nothing to select; skip this screen
+            args["xpub_qr_format"] = self.settings.get_value(SettingsConstants.SETTING__XPUB_QR_FORMAT)[0]
+            return Destination(SeedExportXpubWarningView, view_args=args, skip_current_view=True)
+
+        button_data = []
+        for display_name, setting_option in zip(self.settings.get_multiselect_value_display_names(SettingsConstants.SETTING__XPUB_QR_FORMAT), self.settings.get_value(SettingsConstants.SETTING__XPUB_QR_FORMAT)):
+            button_data.append(ButtonOption(display_name, return_data=setting_option))
+
+        selected_menu_num = self.run_button_list_screen(
+            title=_("Xpub QR Format"),
+            is_button_text_centered=False,
+            button_data=button_data,
+            is_bottom_list=True,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        args["xpub_qr_format"] = button_data[selected_menu_num].return_data
+
+        return Destination(SeedExportXpubWarningView, view_args=args)
+
+
+
+class SeedExportXpubWarningView(View):
+    def __init__(self, seed: Seed, sig_type: str, script_type: str, xpub_qr_format: str, custom_derivation: str):
+        super().__init__()
+        self.seed = seed
+        self.sig_type = sig_type
+        self.script_type = script_type
+        self.xpub_qr_format = xpub_qr_format
+        self.custom_derivation = custom_derivation
+
+
+    def run(self):
+        destination = Destination(
+            SeedExportXpubDetailsView,
+            view_args={
+                "seed": self.seed,
+                "sig_type": self.sig_type,
+                "script_type": self.script_type,
+                "xpub_qr_format": self.xpub_qr_format,
+                "custom_derivation": self.custom_derivation,
+            },
+            skip_current_view=True,  # Prevent going BACK to WarningViews
+        )
+
+        if self.settings.get_value(SettingsConstants.SETTING__PRIVACY_WARNINGS) == SettingsConstants.OPTION__DISABLED:
+            # Skip the WarningView entirely
+            return destination
+
+        selected_menu_num = self.run_status_screen(
+            status_type=StatusType.WARNING,
+            status_headline=_("Privacy Leak!"),
+            text=_("Xpub can be used to view all future transactions."),
+        )
+
+        if selected_menu_num == 0:
+            # User clicked "I Understand"
+            return destination
+
+        elif selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+
+
+class SeedExportXpubDetailsView(View):
+    """
+        Collects the user input from all the previous screens leading up to this and
+        finally calculates the xpub and displays the summary view to the user.
+    """
+    def __init__(self, seed: Seed, sig_type: str, script_type: str, xpub_qr_format: str, custom_derivation: str):
+        super().__init__()
+        self.sig_type = sig_type
+        self.script_type = script_type
+        self.xpub_qr_format = xpub_qr_format
+        self.custom_derivation = custom_derivation
+        
+        self.seed = seed
+
+
+    def run(self):
+        seed_derivation_override = self.seed.derivation_override(self.sig_type)
+        if self.script_type == SettingsConstants.CUSTOM_DERIVATION:
+            derivation_path = self.custom_derivation
+        elif seed_derivation_override:
+            derivation_path = seed_derivation_override
+        else:
+            from seedsigner.helpers import embit_utils
+            derivation_path = embit_utils.get_standard_derivation_path(
+                network=self.settings.get_value(SettingsConstants.SETTING__NETWORK),
+                wallet_type=self.sig_type,
+                script_type=self.script_type
+            )
+
+        if self.settings.get_value(SettingsConstants.SETTING__XPUB_DETAILS) == SettingsConstants.OPTION__DISABLED:
+            # We're just skipping right past this screen
+            selected_menu_num = 0
+
+        else:
+            # The derivation calc takes a few moments. Run the loading screen while we wait.
+            # Fire-and-forget spinner; the next screen's run_screen tears it down.
+            from seedsigner.gui.lvgl_screen_runner import run_loading_screen
+            run_loading_screen(_("Generating xpub..."))
+
+            from embit.bip32 import HDKey
+            from embit.networks import NETWORKS
+            embit_network = NETWORKS[SettingsConstants.map_network_to_embit(self.settings.get_value(SettingsConstants.SETTING__NETWORK))]
+            version = self.seed.detect_version(
+                derivation_path,
+                self.settings.get_value(SettingsConstants.SETTING__NETWORK),
+                self.sig_type
+            )
+            root = HDKey.from_seed(
+                self.seed.seed_bytes,
+                version=embit_network["xprv"]
+            )
+            fingerprint = hexlify(root.child(0).fingerprint).decode('utf-8')
+            xprv = root.derive(derivation_path)
+            xpub = xprv.to_public()
+            xpub_base58 = xpub.to_string(version=version)
+
+            # Native xpub-details screen (fingerprint / derivation / truncated-xpub read-outs
+            # + warning edges). The screen owns the layout/truncation; the View supplies the
+            # values plus the localized title, field labels, and export button.
+            selected_menu_num = self.run_screen(
+                "seed_export_xpub_details_screen",
+                title=_("Xpub Details"),
+                fingerprint=fingerprint,
+                derivation_path=derivation_path,
+                xpub=xpub_base58,
+                # TRANSLATOR_NOTE: Short for "BIP-32 Master Fingerprint"
+                fingerprint_label=_("Fingerprint"),
+                # TRANSLATOR_NOTE: Short for "Derivation Path"
+                derivation_label=_("Derivation"),
+                xpub_label=_("Xpub"),
+                button_data=[ButtonOption("Export xpub")],
+            )
+
+        if selected_menu_num == 0:
+            return Destination(
+                SeedExportXpubQRDisplayView,
+                dict(seed=self.seed,
+                     xpub_qr_format=self.xpub_qr_format,
+                     derivation_path=derivation_path,
+                     sig_type=self.sig_type
+                )
+            )
+
+        elif selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+
+
+class SeedExportXpubQRDisplayView(View):
+    def __init__(self, seed: Seed, xpub_qr_format: str, derivation_path: str, sig_type: str = SettingsConstants.SINGLE_SIG):
+        super().__init__()
+        self.seed = seed
+
+        encoder_args = dict(
+            seed=self.seed,
+            derivation=derivation_path,
+            network=self.settings.get_value(SettingsConstants.SETTING__NETWORK),
+            qr_density=self.settings.get_value(SettingsConstants.SETTING__QR_DENSITY),
+            sig_type=sig_type
+        )
+
+        from seedsigner.models.encode_qr import SpecterLegacyXPubQrEncoder, StaticXpubQrEncoder, UrXpubQrEncoder
+
+        if xpub_qr_format == SettingsConstants.XPUB_QR_FORMAT__STATIC:
+            self.qr_encoder = StaticXpubQrEncoder(**encoder_args)
+
+        elif xpub_qr_format == SettingsConstants.XPUB_QR_FORMAT__SPECTER_LEGACY:
+            self.qr_encoder = SpecterLegacyXPubQrEncoder(**encoder_args)
+
+        else:
+            # Default: UR crypto-address
+            self.qr_encoder = UrXpubQrEncoder(**encoder_args)
+
+
+    def run(self):
+        self.run_qr_display_screen(qr_encoder=self.qr_encoder)
+
+        return Destination(MainMenuView)
+
+
+
+"""****************************************************************************
+    View Seed Words flow
+****************************************************************************"""
+class SeedWordsWarningView(View):
+    def __init__(self, seed: Seed, bip85_data: dict = None):
+        super().__init__()
+        self.seed = seed
+        self.bip85_data = bip85_data
+
+
+    def run(self):
+        destination = Destination(
+            SeedWordsView,
+            view_args=dict(
+                seed=self.seed,
+                page_index=0,
+                bip85_data=self.bip85_data
+            ),
+            skip_current_view=True,  # Prevent going BACK to WarningViews
+        )
+        if self.settings.get_value(SettingsConstants.SETTING__DIRE_WARNINGS) == SettingsConstants.OPTION__DISABLED:
+            # Forward straight to showing the words
+            return destination
+
+        selected_menu_num = self.run_status_screen(
+            status_type=StatusType.DIRE_WARNING,
+            status_headline=_("Classified Info!"),
+            text=_("You must keep your seed words private & away from all online devices."),
+        )
+
+        if selected_menu_num == 0:
+            # User clicked "I Understand"
+            return destination
+
+        elif selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+
+
+class SeedWordsView(View):
+    NEXT = ButtonOption("Next")
+    DONE = ButtonOption("Done")
+
+    def __init__(self, seed: Seed, bip85_data: dict = None, page_index: int = 0):
+        super().__init__()
+        if seed is None:
+            self.is_pending_seed = True
+            self.seed = self.controller.storage.get_pending_seed()
+        else:
+            self.is_pending_seed = False
+            self.seed = seed
+        self.bip85_data = bip85_data
+        self.page_index = page_index
+
+
+    def run(self):
+        # Slice the mnemonic to our current 4-word section
+        words_per_page = 4  # TODO: eventually make this configurable for bigger screens?
+
+        if self.bip85_data is not None:
+            mnemonic = self.seed.get_bip85_child_mnemonic(self.bip85_data["child_index"], self.bip85_data["num_words"]).split()
+            # TRANSLATOR_NOTE: Inserts the child index (e.g. "Child #0")
+            title = _("Child #{}").format(self.bip85_data["child_index"])
+        else:
+            mnemonic = self.seed.mnemonic_display_list
+            title = _("Seed Words")
+        words = mnemonic[self.page_index*words_per_page:(self.page_index + 1)*words_per_page]
+
+        button_data = []
+        num_pages = int(len(mnemonic)/words_per_page)
+        if self.page_index < num_pages - 1 or self.is_pending_seed:
+            button_data.append(self.NEXT)
+        else:
+            button_data.append(self.DONE)
+
+        # Native seed-words screen (numbered word chips + dire-warning edges). The screen
+        # owns the layout/edges and forces is_bottom_list; the View supplies the localized
+        # paged title, this page's words, and the paging counters.
+        selected_menu_num = self.run_screen(
+            "seed_words_screen",
+            title=f"{title}: {self.page_index+1}/{num_pages}",
+            words=words,
+            page_index=self.page_index,
+            num_pages=num_pages,
+            button_data=button_data,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        if self.is_pending_seed:
+            self.seed = None # Set to None for next View to know it's a pending seed
+
+        if button_data[selected_menu_num] == self.NEXT:
+            if self.is_pending_seed and self.page_index == num_pages - 1:
+                return Destination(
+                    SeedWordsBackupTestPromptView,
+                    view_args=dict(seed=self.seed, bip85_data=self.bip85_data),
+                )
+            else:
+                return Destination(
+                    SeedWordsView,
+                    view_args=dict(seed=self.seed, page_index=self.page_index + 1, bip85_data=self.bip85_data)
+                )
+
+        elif button_data[selected_menu_num] == self.DONE:
+            # Must clear history to avoid BACK button returning to private info
+            return Destination(
+                SeedWordsBackupTestPromptView,
+                view_args=dict(seed=self.seed, bip85_data=self.bip85_data),
+            )
+
+
+
+"""****************************************************************************
+    BIP-85 - Derive child mnemonic (seed) flow (Application number 39')
+****************************************************************************"""
+class SeedBIP85SelectNumWordsView(View):
+    WORDS_12 = ButtonOption("12 Words")
+    WORDS_24 = ButtonOption("24 Words")
+
+    def __init__(self, seed: Seed):
+        super().__init__()
+        self.seed = seed
+        self.num_words = 0
+
+
+    def run(self):
+        button_data = [self.WORDS_12, self.WORDS_24]
+
+        selected_menu_num = self.run_button_list_screen(
+            title=_("BIP-85 Num Words"),
+            button_data=button_data
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        if button_data[selected_menu_num] == self.WORDS_12:
+            self.num_words = 12
+        elif button_data[selected_menu_num] == self.WORDS_24:
+            self.num_words = 24
+
+        return Destination(
+            SeedBIP85SelectChildIndexView,
+            view_args=dict(seed=self.seed, num_words=self.num_words)
+        )
+
+
+
+class SeedBIP85SelectChildIndexView(View):
+    # View to retrieve the derived seed index
+    def __init__(self, seed: Seed, num_words: int):
+        super().__init__()
+        self.seed = seed
+        self.num_words = num_words
+
+
+    def run(self):
+        # Native keyboard_screen (numeric). The View supplies the layout cfg the generic
+        # keyboard needs (formerly hardcoded in the PIL SeedBIP85SelectChildIndexScreen);
+        # the 0 <= index < 2**31 range is still validated app-side below.
+        ret = self.run_screen(
+            "keyboard_screen",
+            title=_("BIP-85 Index"),
+            keys=list("0123456789"),
+            cols=5,
+            show_save_button=True,
+        )
+
+        if ret == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        if not 0 <= int(ret) < 2**31:
+            return Destination(
+                SeedBIP85InvalidChildIndexView,
+                view_args=dict(
+                    seed=self.seed,
+                    num_words=self.num_words
+                ),
+                skip_current_view=True
+            )
+
+        return Destination(
+            SeedWordsWarningView,
+            view_args=dict(
+                seed=self.seed,
+                bip85_data=dict(child_index=int(ret), num_words=self.num_words),
+            )
+        )
+
+
+
+class SeedBIP85InvalidChildIndexView(View):
+    def __init__(self, seed: Seed, num_words: int):
+        super().__init__()
+        self.seed = seed
+        self.num_words = num_words
+
+
+    def run(self):
+        self.run_status_screen(
+            status_type=StatusType.DIRE_WARNING,
+            title=_("BIP-85 Index"),
+            show_back_button=False,
+            status_headline=_("Invalid Child Index"),
+            text=_("BIP-85 Child Index must be between 0 and 2^31-1."),
+            button_data=[ButtonOption("Try again")],
+        )
+
+        return Destination(
+                SeedBIP85SelectChildIndexView,
+                view_args=dict(
+                    seed=self.seed, 
+                    num_words=self.num_words
+                ),
+                skip_current_view=True
+            )
+
+
+
+"""****************************************************************************
+    Seed Words Backup Test
+****************************************************************************"""
+class SeedWordsBackupTestPromptView(View):
+    VERIFY = ButtonOption("Verify")
+    SKIP = ButtonOption("Skip")
+
+    def __init__(self, seed: Seed, bip85_data: dict = None):
+        super().__init__()
+        self.seed = seed
+        self.bip85_data = bip85_data
+
+
+    def run(self):
+        button_data = [self.VERIFY, self.SKIP]
+        selected_menu_num = self.run_button_list_screen(
+            title=_("Verify Backup?"),
+            text=_("Optionally verify that your mnemonic backup is correct."),
+            show_back_button=False,
+            is_bottom_list=True,
+            button_data=button_data,
+        )
+
+        if button_data[selected_menu_num] == self.VERIFY:
+            return Destination(
+                SeedWordsBackupTestView,
+                view_args=dict(seed=self.seed, bip85_data=self.bip85_data),
+            )
+
+        elif button_data[selected_menu_num] == self.SKIP:
+            if self.seed is None:
+                return Destination(SeedFinalizeView)
+            else:
+                return Destination(SeedOptionsView, view_args=dict(seed=self.seed))
+
+
+
+class SeedWordsBackupTestView(View):
+    def __init__(self, seed: Seed, bip85_data: dict = None, confirmed_list: list[bool] = None, cur_index: int = None, rand_seed: int = None):
+        """
+        Note: `rand_seed` is ONLY USED BY THE SCREENSHOT GENERATOR!!! (to ensure
+        consistent screenshot results).
+        """
+        super().__init__()
+        if seed is None:
+            self.is_pending_seed = True
+            self.seed = self.controller.storage.get_pending_seed()
+        else:
+            self.is_pending_seed = False
+            self.seed = seed
+        self.bip85_data = bip85_data
+
+        if self.bip85_data is not None:
+            self.mnemonic_list = self.seed.get_bip85_child_mnemonic(self.bip85_data["child_index"], self.bip85_data["num_words"]).split()
+        else:
+            self.mnemonic_list = self.seed.mnemonic_display_list
+
+        self.confirmed_list = confirmed_list
+        if not self.confirmed_list:
+            self.confirmed_list = []
+
+        self.cur_index = cur_index
+        self.rand_seed = rand_seed
+
+
+    def run(self):
+        from embit import bip39
+
+        if self.rand_seed is not None:
+            random.seed(self.rand_seed + self.cur_index if self.cur_index is not None else 0)
+
+        if self.cur_index is None:
+            self.cur_index = int(random.random() * len(self.mnemonic_list))
+            while self.cur_index in self.confirmed_list:
+                self.cur_index = int(random.random() * len(self.mnemonic_list))
+
+        real_word = ButtonOptionWithoutTranslation(self.mnemonic_list[self.cur_index])
+        fake_word1 = ButtonOptionWithoutTranslation(bip39.WORDLIST[int(random.random() * 2047)])
+        fake_word2 = ButtonOptionWithoutTranslation(bip39.WORDLIST[int(random.random() * 2047)])
+        fake_word3 = ButtonOptionWithoutTranslation(bip39.WORDLIST[int(random.random() * 2047)])
+
+        button_data = [real_word, fake_word1, fake_word2, fake_word3]
+        for i in range(len(button_data) - 1, 0, -1):
+            j = int(random.random() * (i + 1))
+            button_data[i], button_data[j] = button_data[j], button_data[i]
+
+        # TRANSLATOR_NOTE: Inserts the word number (e.g. "Verify Word #1")
+        title = _("Verify Word #{}").format(self.cur_index + 1)
+        selected_menu_num = self.run_button_list_screen(
+            title=title,
+            show_back_button=False,
+            button_data=button_data,
+            is_bottom_list=True,
+            is_button_text_centered=True,
+        )
+
+        if self.is_pending_seed:
+            self.seed = None # Set to None for next View to know it's a pending seed
+
+        if button_data[selected_menu_num] == real_word:
+            self.confirmed_list.append(self.cur_index)
+            if len(self.confirmed_list) == len(self.mnemonic_list):
+                # Successfully confirmed the full mnemonic!
+                return Destination(
+                    SeedWordsBackupTestSuccessView,
+                    view_args=dict(seed=self.seed),
+                )
+            else:
+                # Continue testing the remaining words
+                return Destination(
+                    SeedWordsBackupTestView,
+                    view_args=dict(seed=self.seed, confirmed_list=self.confirmed_list, bip85_data=self.bip85_data),
+                )
+
+        else:
+            # Picked the WRONG WORD!
+            return Destination(
+                SeedWordsBackupTestMistakeView,
+                view_args=dict(
+                    seed=self.seed,
+                    bip85_data=self.bip85_data,
+                    cur_index=self.cur_index,
+                    wrong_word=button_data[selected_menu_num].button_label,
+                    confirmed_list=self.confirmed_list,
+                )
+            )
+
+
+
+class SeedWordsBackupTestMistakeView(View):
+    REVIEW = ButtonOption("Review seed words")
+    RETRY = ButtonOption("Try again")
+
+    def __init__(self, seed: Seed, bip85_data: dict = None, cur_index: int = None, wrong_word: str = None, confirmed_list: list[bool] = None):
+        super().__init__()
+        self.seed = seed
+        self.bip85_data = bip85_data
+        self.cur_index = cur_index
+        self.wrong_word = wrong_word
+        self.confirmed_list = confirmed_list
+
+
+    def run(self):
+        button_data = [self.REVIEW, self.RETRY]
+
+        # TRANSLATOR_NOTE: Inserts the word number and the word (e.g. "Word #1 is not "apple"!")
+        text = _("Word #{} is not \"{}\"!").format(self.cur_index + 1, self.wrong_word)
+
+        # TRANSLATOR_NOTE: User selected the wrong word during the mnemonic backup test (e.g. incorrectly said the 5th word was "zoo")
+        status_headline = _("Wrong Word!")
+
+        selected_menu_num = self.run_status_screen(
+            status_type=StatusType.DIRE_WARNING,
+            title=_("Verify Backup"),
+            show_back_button=False,
+            status_headline=status_headline,
+            text=text,
+            button_data=button_data,
+        )
+
+        if button_data[selected_menu_num] == self.REVIEW:
+            return Destination(
+                SeedWordsView,
+                view_args=dict(seed=self.seed, bip85_data=self.bip85_data),
+            )
+
+        elif button_data[selected_menu_num] == self.RETRY:
+            return Destination(
+                SeedWordsBackupTestView,
+                view_args=dict(
+                    seed=self.seed,
+                    confirmed_list=self.confirmed_list,
+                    cur_index=self.cur_index,
+                    bip85_data=self.bip85_data,
+                )
+            )
+
+
+
+class SeedWordsBackupTestSuccessView(View):
+    def __init__(self, seed: Seed):
+        super().__init__()
+        self.seed = seed
+
+    def run(self):
+        self.run_status_screen(
+            status_type=StatusType.SUCCESS,
+            title=_("Backup Verified"),
+            show_back_button=False,
+            status_headline=_("Success!"),
+            text=_("All mnemonic backup words were successfully verified!"),
+            button_data=[ButtonOption("OK")],
+        )
+
+        if self.seed is None:
+            return Destination(SeedFinalizeView)
+        else:
+            return Destination(SeedOptionsView, view_args=dict(seed=self.seed), clear_history=True)
+
+
+
+"""****************************************************************************
+    Export as SeedQR
+****************************************************************************"""
+class SeedTranscribeSeedQRFormatView(View):
+    # SeedQR dims for 12-word seeds
+    STANDARD_12 = ButtonOption("Standard: 25x25", return_data=25)
+    COMPACT_12 = ButtonOption("Compact: 21x21", return_data=21)
+
+    # SeedQR dims for 24-word seeds
+    STANDARD_24 = ButtonOption("Standard: 29x29", return_data=29)
+    COMPACT_24 = ButtonOption("Compact: 25x25", return_data=25)
+
+    def __init__(self, seed: Seed):
+        super().__init__()
+        self.seed = seed
+
+
+    def run(self):
+        if self.settings.get_value(SettingsConstants.SETTING__COMPACT_SEEDQR) != SettingsConstants.OPTION__ENABLED:
+            # Only configured for standard SeedQR
+            return Destination(
+                SeedTranscribeSeedQRWarningView,
+                view_args={
+                    "seed": self.seed,
+                    "seedqr_format": QRType.SEED__SEEDQR,
+                    "num_modules": self.STANDARD_12.return_data,
+                },
+                skip_current_view=True,
+            )
+
+        if len(self.seed.mnemonic_list) == 12:
+            button_data = [self.STANDARD_12, self.COMPACT_12]
+        else:
+            button_data = [self.STANDARD_24, self.COMPACT_24]
+
+        selected_menu_num = self.run_screen(
+            "seed_transcribe_seedqr_format_screen",
+            title=_("SeedQR Format"),
+            button_data=button_data,
+            # TRANSLATOR_NOTE: Refers to the SeedQR type: Standard or Compact
+            standard_label=_("Standard"),
+            # TRANSLATOR_NOTE: Briefly explains the Standard SeedQR data format
+            standard_text=_("BIP-39 wordlist indices"),
+            # TRANSLATOR_NOTE: Refers to the SeedQR type: Standard or Compact
+            compact_label=_("Compact"),
+            # TRANSLATOR_NOTE: Briefly explains the Compact SeedQR data format
+            compact_text=_("Raw entropy bits"),
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+        
+        if button_data[selected_menu_num] in [self.STANDARD_12, self.STANDARD_24]:
+            seedqr_format = QRType.SEED__SEEDQR
+        else:
+            seedqr_format = QRType.SEED__COMPACTSEEDQR
+
+        num_modules = button_data[selected_menu_num].return_data
+        
+        return Destination(
+            SeedTranscribeSeedQRWarningView,
+                view_args={
+                    "seed": self.seed,
+                    "seedqr_format": seedqr_format,
+                    "num_modules": num_modules,
+                }
+            )
+
+
+
+class SeedTranscribeSeedQRWarningView(View):
+    def __init__(self, seed: Seed, seedqr_format: str = QRType.SEED__SEEDQR, num_modules: int = 29):
+        super().__init__()
+        self.seed = seed
+        self.seedqr_format = seedqr_format
+        self.num_modules = num_modules
+    
+
+    def run(self):
+        destination = Destination(
+            SeedTranscribeSeedQRWholeQRView,
+            view_args={
+                "seed": self.seed,
+                "seedqr_format": self.seedqr_format,
+                "num_modules": self.num_modules,
+            },
+            skip_current_view=True,  # Prevent going BACK to WarningViews
+        )
+
+        if self.settings.get_value(SettingsConstants.SETTING__DIRE_WARNINGS) == SettingsConstants.OPTION__DISABLED:
+            # Forward straight to transcribing the SeedQR
+            return destination
+
+        selected_menu_num = self.run_status_screen(
+            status_type=StatusType.DIRE_WARNING,
+            status_headline=_("SeedQR is your private key!"),
+            text=_("Never photograph or scan it into a device that connects to the internet."),
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        else:
+            # User clicked "I Understand"
+            return destination
+    
+
+
+class SeedTranscribeSeedQRWholeQRView(View):
+    def __init__(self, seed: Seed, seedqr_format: str, num_modules: int):
+        super().__init__()
+        self.seed = seed
+        self.seedqr_format = seedqr_format
+        self.num_modules = num_modules
+    
+
+    def run(self):
+        from seedsigner.models.encode_qr import CompactSeedQrEncoder, SeedQrEncoder
+
+        encoder_args = dict(mnemonic=self.seed.mnemonic_list,
+                            wordlist_language_code=self.settings.get_value(SettingsConstants.SETTING__WORDLIST_LANGUAGE))
+        if self.seedqr_format == QRType.SEED__COMPACTSEEDQR:
+            # CompactSeedQR is raw bytes in byte mode; hex-serialize for the JSON cfg.
+            e = CompactSeedQrEncoder(**encoder_args)
+            qr_mode, data_encoding = "byte", "hex"
+            qr_data = hexlify(bytes(e.next_part())).decode()
+        else:
+            # Standard SeedQR is an all-numeric digit string.
+            e = SeedQrEncoder(**encoder_args)
+            qr_mode, data_encoding = "numeric", "utf8"
+            qr_data = e.next_part()
+
+        # Native whole-QR transcribe screen (direct-drawn full grid + dire-warning edges). The
+        # screen derives the module count for rendering; the View supplies the localized
+        # "Begin NxN" button from its own num_modules.
+        ret = self.run_screen(
+            "seed_transcribe_whole_qr_screen",
+            title=_("Transcribe SeedQR"),
+            qr_data=qr_data,
+            qr_mode=qr_mode,
+            data_encoding=data_encoding,
+            button_data=[ButtonOption(_("Begin {}x{}").format(self.num_modules, self.num_modules))],
+        )
+
+        if ret == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+        
+        else:
+            return Destination(
+                SeedTranscribeSeedQRZoomedInView,
+                view_args={
+                    "seed": self.seed,
+                    "seedqr_format": self.seedqr_format
+                }
+            )
+
+
+
+class SeedTranscribeSeedQRZoomedInView(View):
+    """
+    intial_zone_x, initial_zone_y: Used by the screenshot generator to shift the view
+    to a more interesting part of the QR code template.
+    """
+    def __init__(self, seed: Seed, seedqr_format: str, initial_zone_x: int = 0, initial_zone_y: int = 0):
+        super().__init__()
+        self.seed = seed
+        self.seedqr_format = seedqr_format
+        self.initial_zone_x = initial_zone_x
+        self.initial_zone_y = initial_zone_y
+        self.is_screensaver_allowed = False
+
+
+    def run(self):
+        from binascii import hexlify
+        from seedsigner.models.encode_qr import CompactSeedQrEncoder, SeedQrEncoder
+
+        encoder_args = dict(mnemonic=self.seed.mnemonic_list,
+                            wordlist_language_code=self.settings.get_value(SettingsConstants.SETTING__WORDLIST_LANGUAGE))
+        if self.seedqr_format == QRType.SEED__COMPACTSEEDQR:
+            # CompactSeedQR is raw bytes rendered in byte mode; hex-serialize it for the JSON
+            # cfg (the native screen decodes it back), mirroring the qr_display encoder mapping.
+            e = CompactSeedQrEncoder(**encoder_args)
+            qr_mode, data_encoding = "byte", "hex"
+            qr_data = hexlify(bytes(e.next_part())).decode()
+        else:
+            # Standard SeedQR is an all-numeric digit string.
+            e = SeedQrEncoder(**encoder_args)
+            qr_mode, data_encoding = "numeric", "utf8"
+            qr_data = e.next_part()
+
+        # Native zoomed-transcribe screen (pannable, direct-drawn QR). It derives the module
+        # count from the encoded data, so num_modules is not passed. allow_screensaver=False
+        # keeps the idle screensaver off while transcribing.
+        self.run_screen(
+            "seed_transcribe_zoomed_qr_screen",
+            qr_data=qr_data,
+            qr_mode=qr_mode,
+            data_encoding=data_encoding,
+            # TRANSLATOR_NOTE: hint shown in the zoomed SeedQR transcription view (hardware-key builds)
+            exit_text=_("click to exit"),
+            initial_zone_x=self.initial_zone_x,
+            initial_zone_y=self.initial_zone_y,
+            allow_screensaver=False,
+        )
+
+        return Destination(SeedTranscribeSeedQRConfirmQRPromptView, view_args={"seed": self.seed})
+
+
+
+class SeedTranscribeSeedQRConfirmQRPromptView(View):
+    SCAN = ButtonOption("Confirm SeedQR", SeedSignerIconConstants.QRCODE)
+    DONE = ButtonOption("Done")
+
+    def __init__(self, seed: Seed):
+        super().__init__()
+        self.seed = seed
+    
+
+    def run(self):
+        button_data = [self.SCAN, self.DONE]
+
+        selected_menu_option = self.run_button_list_screen(
+            title=_("Confirm SeedQR?"),
+            text=_("Optionally scan your transcribed SeedQR to confirm that it reads back correctly."),
+            is_bottom_list=True,
+            button_data=button_data,
+        )
+
+        if selected_menu_option == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        elif button_data[selected_menu_option] == self.SCAN:
+            return Destination(SeedTranscribeSeedQRConfirmScanView, view_args={"seed": self.seed})
+
+        elif button_data[selected_menu_option] == self.DONE:
+            return Destination(SeedOptionsView, view_args={"seed": self.seed}, clear_history=True)
+
+
+
+class SeedTranscribeSeedQRConfirmScanView(View):
+    def __init__(self, seed: Seed):
+        from seedsigner.models.decode_qr import DecodeQR
+        super().__init__()
+        self.seed = seed
+        wordlist_language_code = self.settings.get_value(SettingsConstants.SETTING__WORDLIST_LANGUAGE)
+        self.decoder = DecodeQR(wordlist_language_code=wordlist_language_code)
+
+    def run(self):
+        from seedsigner.views.scan_views import ScanCameraErrorView
+        from seedsigner.gui.lvgl_screen_runner import run_camera_scan
+        from seedsigner.helpers.l10n import scan_instructions_line, mark_for_translation as _mft
+
+        result = run_camera_scan(
+            self.decoder,
+            instructions_text=scan_instructions_line(_mft("Scan SeedQR")),
+        )
+        if result is None:
+            # Camera failed to start; recover to a notice + the menu rather than crashing.
+            return Destination(ScanCameraErrorView)
+        if result.cancelled:
+            return Destination(BackStackView)
+
+        if self.decoder.is_complete:
+            if self.decoder.is_seed:
+                seed_mnemonic = self.decoder.get_seed_phrase()
+                # Found a valid mnemonic seed! But does it match?
+                if seed_mnemonic != self.seed.mnemonic_list:
+                    return Destination(SeedTranscribeSeedQRConfirmWrongSeedView, skip_current_view=True)
+                else:
+                    return Destination(SeedTranscribeSeedQRConfirmSuccessView, view_args={"seed": self.seed})
+
+        # Will trigger if a different kind of QR code is scanned (non SeedQR)
+        return Destination(SeedTranscribeSeedQRConfirmInvalidQRView, skip_current_view=True)
+
+
+
+class SeedTranscribeSeedQRConfirmWrongSeedView(View):
+    """
+    A valid SeedQR was scanned but it did NOT match the one we just transcribed!
+    """
+    def run(self):
+        self.run_status_screen(
+            status_type=StatusType.DIRE_WARNING,
+            title=_("Confirm SeedQR"),
+            show_back_button=False,
+            status_headline=_("Doesn't Match!"),
+            text=_("Your transcribed SeedQR does not match your original seed!"),
+            button_data=[ButtonOption("Review SeedQR")],
+        )
+
+        # Skip BACK to the zoomed in transcription view
+        return Destination(BackStackView, skip_current_view=True)
+
+
+
+class SeedTranscribeSeedQRConfirmInvalidQRView(View):
+    """
+    A QR code was scanned but it was not a SeedQR and certainly not the SeedQR we just
+    transcribed!
+    """
+    def run(self):
+        # TODO: A better error message would be something like: "The QR code you scanned does not contain a valid SeedQR."
+        self.run_status_screen(
+            status_type=StatusType.DIRE_WARNING,
+            title=_("Confirm SeedQR"),
+            show_back_button=False,
+            status_headline=_("Unreadable!"),
+            text=_("Your transcribed SeedQR could not be read!"),
+            button_data=[ButtonOption("Review SeedQR")],
+        )
+
+        # Skip BACK to the zoomed in transcription view
+        return Destination(BackStackView, skip_current_view=True)
+
+
+
+class SeedTranscribeSeedQRConfirmSuccessView(View):
+    """
+    The SeedQR we just scanned matched the one we just transcribed.
+    """
+    def __init__(self, seed: Seed):
+        super().__init__()
+        self.seed = seed
+
+
+    def run(self):
+        self.run_status_screen(
+            status_type=StatusType.SUCCESS,
+            title=_("Confirm SeedQR"),
+            show_back_button=False,
+            status_headline=_("Success!"),
+            text=_("Your transcribed SeedQR successfully scanned and yielded the same seed."),
+            button_data=[ButtonOption("OK")],
+        )
+
+        return Destination(SeedOptionsView, view_args={"seed": self.seed})
+
+
+
+"""****************************************************************************
+    Address verification
+****************************************************************************"""
+class AddressVerificationStartView(View):
+    def __init__(self, address: str, script_type: str, network: str):
+        super().__init__()
+        self.controller.unverified_address = dict(
+            address=address,
+            script_type=script_type,
+            network=network
+        )
+
+
+    def run(self):
+        from seedsigner.helpers import embit_utils
+        from seedsigner.controller import Controller
+
+        if self.controller.unverified_address["script_type"] == SettingsConstants.LEGACY_P2PKH:
+            # Legacy P2PKH addresses are always singlesig
+            sig_type = SettingsConstants.SINGLE_SIG
+            destination = Destination(SeedSelectSeedView, view_args=dict(flow=Controller.FLOW__VERIFY_SINGLESIG_ADDR), skip_current_view=True)
+
+        if self.controller.unverified_address["script_type"] == SettingsConstants.NESTED_SEGWIT:
+            # No way to differentiate single sig from multisig
+            return Destination(AddressVerificationSigTypeView, skip_current_view=True)
+
+        if self.controller.unverified_address["script_type"] == SettingsConstants.NATIVE_SEGWIT:
+            if len(self.controller.unverified_address["address"]) >= 62:
+                # Mainnet/testnet are 62, regtest is 64
+                sig_type = SettingsConstants.MULTISIG
+                if self.controller.multisig_wallet_descriptor:
+                    # Can jump straight to the brute-force verification View
+                    destination = Destination(SeedAddressVerificationView, skip_current_view=True)
+                else:
+                    self.controller.resume_main_flow = Controller.FLOW__VERIFY_MULTISIG_ADDR
+                    destination = Destination(LoadMultisigWalletDescriptorView, skip_current_view=True)
+
+            else:
+                sig_type = SettingsConstants.SINGLE_SIG
+                destination = Destination(SeedSelectSeedView, view_args=dict(flow=Controller.FLOW__VERIFY_SINGLESIG_ADDR), skip_current_view=True)
+
+        elif self.controller.unverified_address["script_type"] == SettingsConstants.TAPROOT:
+            sig_type = SettingsConstants.SINGLE_SIG
+            destination = Destination(SeedSelectSeedView, view_args=dict(flow=Controller.FLOW__VERIFY_SINGLESIG_ADDR), skip_current_view=True)
+
+        derivation_path = embit_utils.get_standard_derivation_path(
+            network=self.controller.unverified_address["network"],
+            wallet_type=sig_type,
+            script_type=self.controller.unverified_address["script_type"]
+        )
+
+        self.controller.unverified_address["sig_type"] = sig_type
+        self.controller.unverified_address["derivation_path"] = derivation_path
+
+        return destination
+
+
+
+class AddressVerificationSigTypeView(View):
+    SINGLE_SIG = ButtonOption("Single Sig")
+    MULTISIG = ButtonOption("Multisig")
+
+    def run(self):
+        from seedsigner.helpers import embit_utils
+        from seedsigner.controller import Controller
+        button_data = [self.SINGLE_SIG, self.MULTISIG]
+        selected_menu_num = self.run_button_list_screen(
+            title=_("Verify Address"),
+            text=_("Sig type can't be auto-detected from this address. Please specify:"),
+            button_data=button_data,
+            is_bottom_list=True,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            self.controller.unverified_address = None
+            return Destination(BackStackView)
+        
+        elif button_data[selected_menu_num] == self.SINGLE_SIG:
+            sig_type = SettingsConstants.SINGLE_SIG
+            destination = Destination(SeedSelectSeedView, view_args=dict(flow=Controller.FLOW__VERIFY_SINGLESIG_ADDR))
+
+        elif button_data[selected_menu_num] == self.MULTISIG:
+            sig_type = SettingsConstants.MULTISIG
+            if self.controller.multisig_wallet_descriptor:
+                destination = Destination(SeedAddressVerificationView)
+            else:
+                self.controller.resume_main_flow = Controller.FLOW__VERIFY_MULTISIG_ADDR
+                destination = Destination(LoadMultisigWalletDescriptorView)
+
+        self.controller.unverified_address["sig_type"] = sig_type
+        derivation_path = embit_utils.get_standard_derivation_path(
+            network=self.controller.unverified_address["network"],
+            wallet_type=sig_type,
+            script_type=self.controller.unverified_address["script_type"]
+        )
+        self.controller.unverified_address["derivation_path"] = derivation_path
+
+        return destination
+
+
+
+class SeedAddressVerificationView(View):
+    """
+        Creates a worker thread to brute-force calculate addresses. Writes its
+        iteration status to a shared `ThreadsafeCounter`.
+
+        The `ThreadsafeCounter` is sent to the display Screen which is monitored in
+        its own `ProgressThread` to show the current iteration onscreen.
+
+        Performs single sig verification on `seed` if specified, otherwise assumes
+        multisig.
+    """
+    # TRANSLATOR_NOTE: Option when scanning for a matching address; skips ten addresses ahead
+    SKIP_10 = ButtonOption("Skip 10")
+    CANCEL = ButtonOption("Cancel")
+
+    def __init__(self, seed: Seed = None):
+        super().__init__()
+        self.seed = seed
+        self.is_multisig = self.controller.unverified_address["sig_type"] == SettingsConstants.MULTISIG
+        self.seed_derivation_override = ""
+        if not self.is_multisig:
+            if self.seed is None:
+                # Shouldn't be able to get here
+                raise Exception("Can't validate a single sig addr without specifying a seed")
+            self.seed_derivation_override = self.seed.derivation_override(sig_type=SettingsConstants.SINGLE_SIG)
+        self.address = self.controller.unverified_address["address"]
+        self.derivation_path = self.seed_derivation_override if self.seed_derivation_override else self.controller.unverified_address["derivation_path"]
+        self.script_type = self.controller.unverified_address["script_type"]
+        self.sig_type = self.controller.unverified_address["sig_type"]
+        self.network = self.controller.unverified_address["network"]
+
+        # TODO: This should be in `Seed` or `PSBT` utility class
+        embit_network = SettingsConstants.map_network_to_embit(self.network)
+
+        # The ThreadsafeCounter will be shared by the brute-force thread to keep track of
+        # its current addr index number and the Screen to display its progress and
+        # respond to UI requests to jump the index ahead.
+        self.threadsafe_counter = ThreadsafeCounter()
+
+        # Shared coordination var so the display thread can detect success
+        self.verified_index = ThreadsafeCounter(initial_value=None)
+        self.verified_index_is_change = ThreadsafeCounter(initial_value=None)
+
+        # Create the brute-force calculation thread that will run in the background
+        self.addr_verification_thread = self.BruteForceAddressVerificationThread(
+            address=self.address,
+            seed=None if self.is_multisig else self.seed,
+            descriptor=self.controller.multisig_wallet_descriptor,
+            script_type=self.script_type,
+            embit_network=embit_network,
+            derivation_path=self.derivation_path,
+            threadsafe_counter=self.threadsafe_counter,
+            verified_index=self.verified_index,
+            verified_index_is_change=self.verified_index_is_change,
+        )
+
+
+    def run(self):
+        # Start brute-force calculations from the zero-th index
+        from seedsigner.gui.lvgl_screen_runner import run_seed_address_verification_screen
+
+        try:
+            self.addr_verification_thread.start()
+
+            script_type_settings_entry = SettingsDefinition.get_settings_entry(SettingsConstants.SETTING__SCRIPT_TYPES)
+            script_type_display = script_type_settings_entry.get_selection_option_display_name_by_value(self.script_type)
+
+            sig_type_settings_entry = SettingsDefinition.get_settings_entry(SettingsConstants.SETTING__SIG_TYPES)
+            sig_type_display = sig_type_settings_entry.get_selection_option_display_name_by_value(self.sig_type)
+
+            network_settings_entry = SettingsDefinition.get_settings_entry(SettingsConstants.SETTING__NETWORK)
+            network_display = network_settings_entry.get_selection_option_display_name_by_value(self.network)
+            mainnet = network_settings_entry.get_selection_option_display_name_by_value(SettingsConstants.MAINNET)
+            is_mainnet = network_display == mainnet
+
+            # Native screen on both platforms: a static address / type readout + a host-driven
+            # live "Checking address N" progress line (the runner owns the poll/push loop; the
+            # worker + match logic stay here). type_network mirrors the composed line. SKIP_10
+            # increments the shared counter inside the driver's loop; verified_index remains the
+            # source of truth for success below.
+            type_network = f"{sig_type_display} - {script_type_display}"
+            if not is_mainnet:
+                type_network += f" ({network_display})"
+            run_seed_address_verification_screen(
+                address=self.address,
+                type_network=type_network,
+                # Network code (SettingsConstants M/T/R) tints the address head/tail on the screen.
+                network=self.network,
+                title=_("Verify Address"),
+                skip_label=self.SKIP_10.resolved_label(),
+                cancel_label=self.CANCEL.resolved_label(),
+                threadsafe_counter=self.threadsafe_counter,
+                verified_index=self.verified_index,
+            )
+
+            if self.verified_index.cur_count is not None:
+                # Successfully verified the addr; update the data
+                self.controller.unverified_address["verified_index"] = self.verified_index.cur_count
+                self.controller.unverified_address["verified_index_is_change"] = self.verified_index_is_change.cur_count == 1
+                return Destination(SeedAddressVerificationSuccessView)
+
+        finally:
+            # Halt the thread if the user gave up (will already be stopped if it verified the
+            # target addr).
+            self.addr_verification_thread.stop()
+
+            # Block until the thread has stopped
+            while self.addr_verification_thread.is_alive():
+                time.sleep(0.01)
+
+        return Destination(MainMenuView)
+
+
+
+    class BruteForceAddressVerificationThread(BaseThread):
+        def __init__(self, address: str, seed: Seed, descriptor: "Descriptor", script_type: str, embit_network: str, derivation_path: str, threadsafe_counter: ThreadsafeCounter, verified_index: ThreadsafeCounter, verified_index_is_change: ThreadsafeCounter):
+            """
+                Either seed or descriptor will be None
+            """
+            super().__init__()
+            self.address = address
+            self.seed = seed
+            self.descriptor = descriptor
+            self.script_type = script_type
+            self.embit_network = embit_network
+            self.derivation_path = derivation_path
+            self.threadsafe_counter = threadsafe_counter
+            self.verified_index = verified_index
+            self.verified_index_is_change = verified_index_is_change
+
+            if self.seed:
+                self.xpub = self.seed.get_xpub(wallet_path=self.derivation_path, network=Settings.get_instance().get_value(SettingsConstants.SETTING__NETWORK))
+
+
+        def run(self):
+            from seedsigner.helpers import embit_utils
+            while self.keep_running:
+                if self.threadsafe_counter.cur_count % 10 == 0:
+                    logger.info(f"Incremented to {self.threadsafe_counter.cur_count}")
+                
+                i = self.threadsafe_counter.cur_count
+
+                if self.descriptor:
+                    receive_address = embit_utils.get_multisig_address(descriptor=self.descriptor, index=i, is_change=False, embit_network=self.embit_network)
+                    change_address = embit_utils.get_multisig_address(descriptor=self.descriptor, index=i, is_change=True, embit_network=self.embit_network)
+
+                else:
+                    receive_address = embit_utils.get_single_sig_address(xpub=self.xpub, script_type=self.script_type, index=i, is_change=False, embit_network=self.embit_network)
+                    change_address = embit_utils.get_single_sig_address(xpub=self.xpub, script_type=self.script_type, index=i, is_change=True, embit_network=self.embit_network)
+                    
+                if self.address == receive_address:
+                    self.verified_index.set_value(i)
+                    self.verified_index_is_change.set_value(0)
+                    self.keep_running = False
+                    break
+
+                elif self.address == change_address:
+                    self.verified_index.set_value(i)
+                    self.verified_index_is_change.set_value(1)
+                    self.keep_running = False
+                    break
+
+                # Increment our index counter
+                self.threadsafe_counter.increment()
+
+
+
+class SeedAddressVerificationSuccessView(View):
+    def run(self):
+        unverified_address = self.controller.unverified_address
+
+        if unverified_address["verified_index_is_change"]:
+            # TRANSLATOR_NOTE: Describes the address type (change or receive)
+            address_type = _("change address")
+        else:
+            # TRANSLATOR_NOTE: Describes the address type (change or receive)
+            address_type = _("receive address")
+
+        self.run_screen(
+            "seed_address_verification_success_screen",
+            title=_("Success!"),
+            status_headline=_("Address Verified"),
+            address=unverified_address["address"],
+            # Network code (SettingsConstants M/T/R) tints the address head/tail on the screen.
+            network=unverified_address["network"],
+            address_type_text=address_type,
+            # TRANSLATOR_NOTE: Describes the address index (e.g. "index 7")
+            index_text=_("index {}").format(unverified_address["verified_index"]),
+            button_data=[ButtonOption("OK")],
+        )
+
+        return Destination(MainMenuView)
+
+
+
+class LoadMultisigWalletDescriptorView(View):
+    SCAN = ButtonOption("Scan descriptor", SeedSignerIconConstants.QRCODE)
+    CANCEL = ButtonOption("Cancel")
+
+    def run(self):
+        button_data = [self.SCAN, self.CANCEL]
+        selected_menu_num = self.run_button_list_screen(
+            title=_("Multisig Verification"),
+            text=_("Load your multisig wallet descriptor to verify your receive/self-transfer or change address."),
+            is_bottom_list=True,
+            button_data=button_data,
+            show_back_button=False,
+        )
+
+        if button_data[selected_menu_num] == self.SCAN:
+            from seedsigner.views.scan_views import ScanWalletDescriptorView
+            return Destination(ScanWalletDescriptorView)
+
+        elif button_data[selected_menu_num] == self.CANCEL:
+            from seedsigner.controller import Controller
+            if self.controller.resume_main_flow == Controller.FLOW__PSBT:
+                return Destination(BackStackView)
+            else:
+                return Destination(MainMenuView)
+
+
+
+class MultisigWalletDescriptorView(View):
+    RETURN = ButtonOption("Return to transaction")
+    VERIFY_ADDR = ButtonOption("Verify addr")
+    ADDRESS_EXPLORER = ButtonOption("Address explorer")
+    OK = ButtonOption("OK")
+
+    def run(self):
+        descriptor = self.controller.multisig_wallet_descriptor
+
+        fingerprints = []
+        for key in descriptor.keys:
+            fingerprint = hexlify(key.fingerprint).decode()
+            fingerprints.append(fingerprint)
+        
+        from seedsigner.helpers.embit_utils import get_multisig_policy
+        threshold, n = get_multisig_policy(descriptor)
+        # TRANSLATOR_NOTE: Multisig policy. For a "2 of 3" policy, "threshold" = 2; "n" = 3
+        policy = _("{threshold} of {n}").format(threshold=threshold, n=n)
+
+        button_data = [self.OK]
+        if self.controller.resume_main_flow:
+            from seedsigner.controller import Controller
+            if self.controller.resume_main_flow == Controller.FLOW__PSBT:
+                button_data = [self.RETURN]
+            elif self.controller.resume_main_flow == Controller.FLOW__VERIFY_MULTISIG_ADDR and self.controller.unverified_address:
+                verify_addr_display = f"""{_(self.VERIFY_ADDR.button_label)} {self.controller.unverified_address["address"][:7]}"""
+                button_data = [ButtonOption(verify_addr_display)]
+            elif self.controller.resume_main_flow == Controller.FLOW__ADDRESS_EXPLORER:
+                button_data = [self.ADDRESS_EXPLORER]
+
+        selected_menu_num = self.run_screen(
+            "multisig_wallet_descriptor_screen",
+            title=_("Descriptor Loaded"),
+            policy=policy,
+            fingerprints=fingerprints,
+            # TRANSLATOR_NOTE: Label for the multisig wallet's signing policy (e.g. 2-of-3)
+            policy_label=_("Policy"),
+            signing_keys_label=_("Signing Keys"),
+            button_data=button_data,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            self.controller.multisig_wallet_descriptor = None
+            return Destination(BackStackView)
+        
+        elif button_data[selected_menu_num] == self.RETURN:
+            # Jump straight back to PSBT change verification
+            from seedsigner.views.psbt_views import PSBTChangeDetailsView
+            self.controller.resume_main_flow = None
+            return Destination(PSBTChangeDetailsView, view_args=dict(change_address_num=0))
+
+        elif button_data[selected_menu_num].button_label.startswith(_(self.VERIFY_ADDR.button_label)):
+            self.controller.resume_main_flow = None
+            return Destination(SeedAddressVerificationView)
+
+        elif button_data[selected_menu_num] == self.ADDRESS_EXPLORER:
+            from seedsigner.views.tools_views import ToolsAddressExplorerAddressTypeView
+            self.controller.resume_main_flow = None
+            return Destination(ToolsAddressExplorerAddressTypeView)
+
+        return Destination(MainMenuView)
+
+
+
+"""****************************************************************************
+    Sign Message Views
+****************************************************************************"""
+class SeedSignMessageStartView(View):
+    """
+    Routes users straight through to the "Sign" screen if a signing `seed` has
+    already been selected. Otherwise routes to `SeedSelectSeedView` to select or
+    load a seed first.
+    """
+    def __init__(self, derivation_path: str, message: str):
+        from seedsigner.helpers import embit_utils
+        super().__init__()
+        self.derivation_path = derivation_path
+        self.message = message
+
+        if self.settings.get_value(SettingsConstants.SETTING__MESSAGE_SIGNING) == SettingsConstants.OPTION__DISABLED:
+            self.set_redirect(Destination(OptionDisabledView, view_args=dict(settings_attr=SettingsConstants.SETTING__MESSAGE_SIGNING)))
+            return
+
+        # calculate the actual receive address
+        addr_format = embit_utils.parse_derivation_path(derivation_path)
+        if not addr_format["clean_match"]:
+            self.set_redirect(Destination(NotYetImplementedView, view_args=dict(text=f"Signing messages for custom derivation paths not supported")))
+            self.controller.resume_main_flow = None
+            return
+
+        # Note: addr_format["network"] can be MAINNET or [TESTNET, REGTEST]
+        if self.settings.get_value(SettingsConstants.SETTING__NETWORK) not in addr_format["network"]:
+            from seedsigner.views.view import NetworkMismatchErrorView
+            self.set_redirect(Destination(NetworkMismatchErrorView, view_args=dict(derivation_path=self.derivation_path)))
+
+            # cleanup. Note: We could leave this in place so the user can resume the
+            # flow, but for now we avoid complications and keep things simple.
+            self.controller.resume_main_flow = None
+            return
+
+        data = self.controller.sign_message_data
+        if data is None:
+            data = {}
+            self.controller.sign_message_data = data
+        data["derivation_path"] = derivation_path
+        data["message"] = message
+        data["addr_format"] = addr_format
+
+        if data.get("seed") is not None:
+            # We already know which seed we're signing with
+            self.set_redirect(Destination(SeedSignMessageConfirmMessageView, skip_current_view=True))
+        else:
+            from seedsigner.controller import Controller
+            self.set_redirect(Destination(SeedSelectSeedView, view_args=dict(flow=Controller.FLOW__SIGN_MESSAGE), skip_current_view=True))
+
+
+
+class SeedSignMessageConfirmMessageView(View):
+    def run(self):
+        # Native scrollable message-review screen: the whole message renders in one scrollable
+        # body (no host paging) over a bottom "Next" button. Confirm advances to address review;
+        # back exits the sign-message flow.
+        selected_menu_num = self.run_screen(
+            "seed_sign_message_confirm_message_screen",
+            title=_("Review Message"),
+            message=self.controller.sign_message_data["message"],
+            button_data=[ButtonOption("Next")],
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            # Exiting the sign-message flow entirely.
+            self.controller.resume_main_flow = None
+            self.controller.sign_message_data = None
+            return Destination(BackStackView)
+
+        # User clicked "Next"
+        return Destination(SeedSignMessageConfirmAddressView)
+
+
+
+class SeedSignMessageConfirmAddressView(View):
+    def __init__(self):
+        from seedsigner.helpers import embit_utils
+        super().__init__()
+        data = self.controller.sign_message_data
+        seed = data.get("seed")
+        self.derivation_path = data.get("derivation_path")
+        addr_format = data.get("addr_format")
+
+        if seed is None or not self.derivation_path:
+            raise Exception("Routing error: sign_message_data hasn't been set")
+
+        if not addr_format["clean_match"] or addr_format["script_type"] == SettingsConstants.CUSTOM_DERIVATION:
+            raise Exception(_("Signing messages for custom derivation paths not supported"))
+
+        if addr_format["network"] != SettingsConstants.MAINNET:
+            # We're in either Testnet or Regtest or...?
+            if self.settings.get_value(SettingsConstants.SETTING__NETWORK) in [SettingsConstants.TESTNET, SettingsConstants.REGTEST]:
+                addr_format["network"] = self.settings.get_value(SettingsConstants.SETTING__NETWORK)
+            else:
+                from seedsigner.views.view import NetworkMismatchErrorView
+                self.set_redirect(Destination(NetworkMismatchErrorView, view_args=dict(derivation_path=self.derivation_path)))
+
+                # cleanup. Note: We could leave this in place so the user can resume the
+                # flow, but for now we avoid complications and keep things simple.
+                self.controller.resume_main_flow = None
+                self.controller.sign_message_data = None
+                return
+
+        # Resolved network code (SettingsConstants M/T/R); tints the confirm-address readout.
+        self.network = addr_format["network"]
+
+        xpub = seed.get_xpub(wallet_path=addr_format["wallet_derivation_path"], network=addr_format["network"])
+        embit_network = embit_utils.get_embit_network_name(addr_format["network"])
+        self.address = embit_utils.get_single_sig_address(xpub=xpub, script_type=addr_format["script_type"], index=addr_format["index"], is_change=addr_format["is_change"], embit_network=embit_network)
+
+
+    def run(self):
+        selected_menu_num = self.run_screen(
+            "seed_sign_message_confirm_address_screen",
+            title=_("Confirm Address"),
+            derivation_path=self.derivation_path,
+            # TRANSLATOR_NOTE: Small gray label above the derivation path value
+            derivation_path_label=_("derivation path"),
+            address=self.address,
+            # Network code (SettingsConstants M/T/R) tints the address head/tail on the screen.
+            network=self.network,
+            button_data=[ButtonOption("Sign message")],
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        # User clicked "Sign message"
+        return Destination(SeedSignMessageSignedMessageQRView)
+
+
+
+class SeedSignMessageSignedMessageQRView(View):
+    """
+    Displays the signed message as a QR code.
+    """
+    def __init__(self):
+        from seedsigner.helpers import embit_utils
+        super().__init__()
+        data = self.controller.sign_message_data
+
+        self.seed = data["seed"]
+        derivation_path = data["derivation_path"]
+        message: str = data["message"]
+
+        self.signed_message = embit_utils.sign_message(seed_bytes=self.seed.seed_bytes, derivation=derivation_path, msg=message.encode())
+
+
+    def run(self):
+        from seedsigner.models.encode_qr import GenericStaticQrEncoder
+        qr_encoder = GenericStaticQrEncoder(data=self.signed_message)
+
+        self.run_qr_display_screen(qr_encoder=qr_encoder)
+    
+        # cleanup
+        self.controller.resume_main_flow = None
+        self.controller.sign_message_data = None
+
+        # Exiting/Canceling the QR display screen always returns Home
+        return Destination(MainMenuView, skip_current_view=True)

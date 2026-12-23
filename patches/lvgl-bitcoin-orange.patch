@@ -1,0 +1,13 @@
+diff --git a/components/seedsigner/gui_constants.h b/components/seedsigner/gui_constants.h
+index 490ed83..27d79e5 100644
+--- a/components/seedsigner/gui_constants.h
++++ b/components/seedsigner/gui_constants.h
+@@ -285,7 +285,7 @@ const int ERROR_COLOR = 0xff1b0a;
+ const int SUCCESS_COLOR = 0x30d158;
+ const int INFO_COLOR = 0x409cff;   // Python GUIConstants.INFO_COLOR "#409CFF" (e.g. SeedFinalize fingerprint)
+ const int BITCOIN_ORANGE = 0xff9416;
+-const int ACCENT_COLOR = 0xff9f0a;
++const int ACCENT_COLOR = 0xff9416;   // Bitcoin orange (was 0xff9f0a)
+ const int TESTNET_COLOR = 0x00f100;
+ const int REGTEST_COLOR = 0x00caf1;
+ 

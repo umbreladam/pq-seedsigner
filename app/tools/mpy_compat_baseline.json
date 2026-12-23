@@ -1,0 +1,27 @@
+{
+  "_comment": "Per-category CI severity for the MicroPython 1.27 compatibility ratchet. 'warn' = reported as ::warning:: but CI stays green. 'fail' = blocks CI (::error::) on any occurrence outside allowed_files. MONOTONIC: edits may only flip warn->fail or shrink allowed_files, never the reverse (review-enforced). Each mpy/0N PR flips ITS category to 'fail' in the same diff that drives its count to zero. Start state: every category 'warn' (CI green, full inventory visible).",
+  "categories": {
+    "1":  {"severity": "fail"},
+    "2":  {"severity": "fail"},
+    "4":  {"severity": "fail"},
+    "5":  {"severity": "fail"},
+    "6":  {"severity": "fail"},
+    "7":  {"severity": "fail"},
+    "8":  {"severity": "fail"},
+    "9":  {"severity": "fail"},
+    "10": {"severity": "fail"},
+    "11": {"severity": "fail"},
+    "12": {"severity": "fail"},
+    "13": {"severity": "fail"},
+    "14": {"severity": "fail"},
+    "15": {"severity": "fail"},
+    "16": {"severity": "warn"},
+    "17": {"severity": "warn"},
+    "18": {"severity": "warn"},
+    "19": {"severity": "fail"},
+    "20": {"severity": "warn"},
+    "21": {"severity": "fail"},
+    "22": {"severity": "warn"},
+    "23": {"severity": "fail"}
+  }
+}

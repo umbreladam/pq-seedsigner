@@ -1,0 +1,14 @@
+build/
+.venv/
+.tmp/
+var/
+__pycache__/
+
+# app/ is included in this repository (custom fork of the p2mr-prototype app)
+
+# Built from coordinator/ by docker/page.Dockerfile
+/web/lib/coordinator.wasm
+
+*.pyc
+*.img
+*.img.xz
